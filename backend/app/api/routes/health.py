@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.services.live_session_manager import session_registry
 from app.services.policy_engine import PolicyEngine
 from app.services.voice_provider import get_voice_provider
 
@@ -19,6 +20,12 @@ def health_check(db: Session = Depends(get_db)) -> dict:
         "app": settings.app_name,
         "environment": settings.app_env,
         "database": "connected",
+        "active_sessions": len(session_registry.active_call_ids()),
+        "silence_watchdog": {
+            "enabled": settings.silence_auto_end_enabled,
+            "checkin_seconds": settings.silence_checkin_seconds,
+            "end_seconds": settings.silence_end_seconds,
+        },
         "voice_provider": {
             "name": provider_status.provider_name,
             "configured": provider_status.is_configured,

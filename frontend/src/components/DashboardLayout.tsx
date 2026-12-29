@@ -5,6 +5,7 @@ import {
   Radio,
   Sliders,
   History,
+  Package,
   Award,
   Settings,
   PhoneCall,
@@ -18,6 +19,7 @@ const NAV_ITEMS = [
   { to: '/dashboard/live', label: 'Live Agent', icon: Radio, end: false },
   { to: '/dashboard/voice-studio', label: 'Voice Studio', icon: Sliders, end: false },
   { to: '/dashboard/calls', label: 'Call History', icon: History, end: false },
+  { to: '/dashboard/orders', label: 'Orders', icon: Package, end: false },
   { to: '/dashboard/quality', label: 'Quality Review', icon: Award, end: false },
   { to: '/dashboard/settings', label: 'Settings', icon: Settings, end: false },
 ];
@@ -74,7 +76,7 @@ export function DashboardLayout() {
           <ArrowUpRight className="h-3.5 w-3.5 text-[#9A9A8A]" />
         </Link>
         <p className="mt-3 px-1 font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
-          Gemini Live • Phase 2
+          Gemini Live • Ready
         </p>
       </div>
     </div>

@@ -1,7 +1,10 @@
+from array import array
 import asyncio
 from datetime import datetime, timezone
 import json
 import logging
+import math
+import re
 import time
 from typing import Any
 from fastapi import WebSocket, WebSocketDisconnect
@@ -12,15 +15,39 @@ from app.core.config import settings
 from app.core.database import SessionLocal
 from app.models.call import Call, TranscriptEntry
 from app.models.voice_settings import VoiceSettings
-from app.services import quality_service, settings_service
+from app.services import call_service, quality_service, settings_service
 from app.services.policy_engine import PolicyEngine
 from app.services.tool_service import ToolCallingService
 from app.services.voice_provider import GeminiLiveVoiceProvider, get_voice_provider
 
 logger = logging.getLogger("aria.live_session")
 
-# STEP 4 Diagnostic Mode: keep call connected until the customer clicks End Call.
-DISABLE_SILENCE_AUTO_END = True
+
+def _pcm16_rms(raw_bytes: bytes) -> float:
+    """Compute RMS amplitude of 16-bit signed little-endian PCM bytes using stdlib array."""
+    usable = len(raw_bytes) - (len(raw_bytes) % 2)
+    if usable <= 0:
+        return 0.0
+    samples = array("h")
+    samples.frombytes(raw_bytes[:usable])
+    if not samples:
+        return 0.0
+    mean_sq = sum(s * s for s in samples) / len(samples)
+    return math.sqrt(mean_sq)
+
+
+def _infer_language_from_text(text: str, current: str | None) -> str | None:
+    if re.search(r"[\u0900-\u097F]", text):
+        return "hi"
+    lower = text.lower()
+    hinglish_markers = ("kya", "mera", "aap", "nahi", "haan", "order", "hai", "karna", "kab", "batao")
+    if sum(1 for w in hinglish_markers if re.search(rf"\b{w}\b", lower)) >= 2:
+        return "hinglish"
+    if current:
+        return current
+    if re.search(r"[a-zA-Z]", text):
+        return "en"
+    return current
 
 
 class ActiveSessionRegistry:
@@ -295,30 +322,33 @@ class LiveCallBridge:
                         "language_mode": voice_settings.language_mode,
                         "reply_length": voice_settings.reply_length,
                         "model": provider_status.model,
-                        "diagnostic_silence_disabled": DISABLE_SILENCE_AUTO_END,
+                        "silence_auto_end_enabled": settings.silence_auto_end_enabled,
+                        "silence_checkin_seconds": settings.silence_checkin_seconds,
+                        "silence_end_seconds": settings.silence_end_seconds,
                     }
                 )
                 await self.send_json_safe({"type": "aria_state", "state": "listening"})
 
                 # Trigger initial warm greeting
-                await live_session.send_client_content(
-                    turns=types.Content(
-                        role="user",
-                        parts=[
-                            types.Part(
-                                text="The customer has just connected to the call. Greet them warmly now using your greeting, then wait for their response."
-                            )
-                        ],
-                    ),
-                    turn_complete=True,
-                )
+                async with self._gemini_send_lock:
+                    await live_session.send_client_content(
+                        turns=types.Content(
+                            role="user",
+                            parts=[
+                                types.Part(
+                                    text="The customer has just connected to the call. Greet them warmly now using your greeting, then wait for their response."
+                                )
+                            ],
+                        ),
+                        turn_complete=True,
+                    )
                 await self._emit_diag("greeting_prompt_sent", "waiting for greeting turn")
 
                 tasks = {
                     asyncio.create_task(self._forward_client_to_gemini(), name="client_to_gemini"),
                     asyncio.create_task(self._forward_gemini_to_client(), name="gemini_to_client"),
                 }
-                if not DISABLE_SILENCE_AUTO_END:
+                if settings.silence_auto_end_enabled:
                     tasks.add(asyncio.create_task(self._silence_watchdog(), name="silence_watchdog"))
 
                 done, pending = await asyncio.wait(
@@ -402,8 +432,10 @@ class LiveCallBridge:
                 raw_bytes = msg.get("bytes")
                 if raw_bytes:
                     self._pcm_chunks_received += 1
-                    self._last_activity_monotonic = time.monotonic()
-                    self._silence_checkin_sent = False
+                    # Only reset silence timer when non-silent speech energy is detected
+                    if _pcm16_rms(raw_bytes) >= 350.0:
+                        self._last_activity_monotonic = time.monotonic()
+                        self._silence_checkin_sent = False
                     if self._in_tool_execution:
                         # Avoid interleaving realtime audio while a tool_call -> tool_response handshake is in flight
                         continue
@@ -619,6 +651,7 @@ class LiveCallBridge:
         self._pending_input_text.clear()
         if not text:
             return
+        self._detected_language = _infer_language_from_text(text, self._detected_language)
         with SessionLocal() as db:
             entry_out = self._record_transcript(db, "customer", text, self._detected_language)
             if self._detected_language:
@@ -635,12 +668,13 @@ class LiveCallBridge:
         self._current_turn_latency_ms = None
         if not text:
             return
+        lang = _infer_language_from_text(text, self._detected_language)
         with SessionLocal() as db:
             entry_out = self._record_transcript(
                 db,
                 "aria",
                 text,
-                self._detected_language,
+                lang,
                 latency_ms=latency,
                 interrupted=interrupted,
             )
@@ -661,27 +695,47 @@ class LiveCallBridge:
                     if call:
                         call.silence_checkins += 1
                         db.commit()
+                await self._emit_diag("silence_checkin", f"no customer speech for {int(elapsed)}s")
                 await self.send_json_safe({"type": "silence_checkin"})
                 if self.session is not None:
-                    await self.session.send_client_content(
-                        turns=types.Content(
-                            role="user",
-                            parts=[
-                                types.Part(
-                                    text="[SYSTEM: The customer has been silent. Gently check in once in 1 short sentence to ask if they are still there.]"
-                                )
-                            ],
-                        ),
-                        turn_complete=True,
-                    )
+                    async with self._gemini_send_lock:
+                        await self.session.send_client_content(
+                            turns=types.Content(
+                                role="user",
+                                parts=[
+                                    types.Part(
+                                        text="[SYSTEM: The customer has been silent. Gently check in once in 1 short sentence to ask if they are still there.]"
+                                    )
+                                ],
+                            ),
+                            turn_complete=True,
+                        )
             elif elapsed >= end_after and self._silence_checkin_sent:
+                await self._emit_diag("silence_auto_end", f"ending call politely after {int(elapsed)}s silence")
+                if self.session is not None:
+                    try:
+                        async with self._gemini_send_lock:
+                            await self.session.send_client_content(
+                                turns=types.Content(
+                                    role="user",
+                                    parts=[
+                                        types.Part(
+                                            text="[SYSTEM: There is still no response. Say a brief, polite goodbye in 1 sentence and end the call.]"
+                                        )
+                                    ],
+                                ),
+                                turn_complete=True,
+                            )
+                        await asyncio.sleep(3.5)
+                    except Exception:
+                        pass
                 with SessionLocal() as db:
                     call = db.query(Call).filter(Call.id == self.call_id).first()
                     if call and call.ended_at is None:
                         call.resolution_status = "abandoned"
                         call.outcome = "disconnected"
                         call.status = "ended"
-                        call.summary = "Call ended automatically after continued customer silence."
+                        call.summary = "Call ended politely after continued customer silence."
                         self._record_transcript(
                             db,
                             "system",
@@ -703,6 +757,19 @@ class LiveCallBridge:
                     sum(self._latency_samples_ms) / len(self._latency_samples_ms), 1
                 )
                 call.max_response_latency_ms = round(max(self._latency_samples_ms), 1)
+            transcripts = (
+                db.query(TranscriptEntry)
+                .filter(TranscriptEntry.call_id == self.call_id)
+                .order_by(TranscriptEntry.timestamp.asc())
+                .all()
+            )
+            intent, sentiment = call_service.derive_intent_and_sentiment(call, transcripts)
+            call.customer_intent = intent
+            call.customer_sentiment = sentiment
+            if not call.summary:
+                aria_turns = [t for t in transcripts if t.speaker == "aria"]
+                if aria_turns:
+                    call.summary = f"Intent: {intent.replace('_', ' ')}. {len(aria_turns)} Aria turn(s) recorded."
             if call.ended_at is None:
                 now = datetime.now(timezone.utc)
                 started = (

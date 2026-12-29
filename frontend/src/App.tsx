@@ -8,6 +8,7 @@ import { CallHistoryPage } from './pages/CallHistoryPage';
 import { CallDetailPage } from './pages/CallDetailPage';
 import { QualityReviewPage } from './pages/QualityReviewPage';
 import { OrdersPage } from './pages/OrdersPage';
+import { SettingsPage } from './pages/SettingsPage';
 
 export function App() {
   return (
@@ -21,9 +22,9 @@ export function App() {
           <Route path="voice-studio" element={<VoiceStudioPage />} />
           <Route path="calls" element={<CallHistoryPage />} />
           <Route path="calls/:callId" element={<CallDetailPage />} />
-          <Route path="quality" element={<QualityReviewPage />} />
-          <Route path="settings" element={<OrdersPage />} />
           <Route path="orders" element={<OrdersPage />} />
+          <Route path="quality" element={<QualityReviewPage />} />
+          <Route path="settings" element={<SettingsPage />} />
         </Route>
 
         <Route path="*" element={<Navigate to="/" replace />} />

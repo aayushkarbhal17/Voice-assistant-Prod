@@ -662,9 +662,14 @@ export function CustomerCallPage() {
                 <div className="flex items-center gap-2">
                   <Activity className="h-3.5 w-3.5 text-[#A34B3D]" />
                   <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#24221F]">
-                    Session Diagnostics (Silence Auto-End Disabled)
+                    Session Diagnostics
                   </p>
                 </div>
+                <span className="font-mono text-[10px] text-[#9A9A8A]">
+                  {health?.silence_watchdog?.enabled
+                    ? `Silence ${health.silence_watchdog.checkin_seconds}s / ${health.silence_watchdog.end_seconds}s`
+                    : 'Silence timer off'}
+                </span>
               </div>
 
               <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 font-mono text-[11px]">

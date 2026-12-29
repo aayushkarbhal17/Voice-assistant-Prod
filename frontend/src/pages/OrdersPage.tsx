@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Search, ShieldCheck, Truck, Check, X, RotateCcw } from 'lucide-react';
+import { Search, ShieldCheck, Truck, Check, X } from 'lucide-react';
 import { api } from '../api/client';
-import type { HealthResponse, Order, OrderDetailResponse } from '../types/api';
+import type { Order, OrderDetailResponse } from '../types/api';
 import { StatusBadge } from '../components/StatusBadge';
 
 const STATUS_FILTERS = ['All', 'Processing', 'Shipped', 'Out for Delivery', 'Delivered', 'Cancelled'];
@@ -10,32 +10,22 @@ const STATUS_FILTERS = ['All', 'Processing', 'Shipped', 'Out for Delivery', 'Del
 export function OrdersPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const [orders, setOrders] = useState<Order[]>([]);
-  const [health, setHealth] = useState<HealthResponse | null>(null);
   const [statusFilter, setStatusFilter] = useState('All');
   const [search, setSearch] = useState('');
   const [selectedDetail, setSelectedDetail] = useState<OrderDetailResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
-  const [resetting, setResetting] = useState(false);
-  const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const loadOrders = () => {
+  useEffect(() => {
     setLoading(true);
-    Promise.all([api.listOrders({ status: statusFilter, search }), api.getHealth()])
-      .then(([ordList, healthData]) => {
-        setOrders(ordList);
-        setHealth(healthData);
-      })
+    api
+      .listOrders({ status: statusFilter, search })
+      .then(setOrders)
       .catch((err: unknown) =>
-        setError(err instanceof Error ? err.message : 'Failed to load orders and system settings.'),
+        setError(err instanceof Error ? err.message : 'Failed to load orders.'),
       )
       .finally(() => setLoading(false));
-  };
-
-  useEffect(() => {
-    loadOrders();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [statusFilter, search]);
 
   const selectedId = searchParams.get('selected');
@@ -55,88 +45,19 @@ export function OrdersPage() {
       .finally(() => setDetailLoading(false));
   }, [selectedId]);
 
-  const handleResetDemo = async () => {
-    setResetting(true);
-    setBanner(null);
-    setError(null);
-    try {
-      const res = await api.resetDemoData();
-      setBanner(
-        `Demo state restored: ${res.orders_seeded} orders re-seeded, ${res.calls_cleared} calls cleared.`,
-      );
-      setSearchParams({});
-      loadOrders();
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Demo reset failed.');
-    } finally {
-      setResetting(false);
-    }
-  };
-
   return (
-    <div className="space-y-8">
-      <div className="flex flex-col gap-4 border-b border-[#D7C7B5] pb-5 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#A34B3D]">
-            System & Policy Console
-          </p>
-          <h1 className="mt-1 font-serif text-3xl font-semibold text-[#24221F]">
-            Settings & Order Policies
-          </h1>
-          <p className="mt-1 text-sm text-[#9A9A8A]">
-            Inspect Gemini Live provider readiness, Aura Skincare&apos;s 7 deterministic brand
-            policies, and seeded orders.
-          </p>
-        </div>
-
-        <button
-          type="button"
-          onClick={handleResetDemo}
-          disabled={resetting}
-          className="inline-flex items-center gap-2 border border-[#24221F] bg-[#FFFFFF] px-3.5 py-2 text-xs font-medium text-[#24221F] hover:bg-[#24221F] hover:text-[#F1EDE5] disabled:opacity-50"
-        >
-          <RotateCcw className={`h-3.5 w-3.5 ${resetting ? 'animate-spin' : ''}`} />
-          {resetting ? 'Resetting...' : 'Reset Demo Data'}
-        </button>
-      </div>
-
-      {banner && (
-        <div className="border border-[#24221F] bg-[#FFFFFF] px-4 py-3 text-xs text-[#24221F]">
-          {banner}
-        </div>
-      )}
-
-      {error && (
-        <div className="border border-[#A34B3D] bg-[#A34B3D]/10 px-4 py-3 text-xs text-[#A34B3D]">
-          {error}
-        </div>
-      )}
-
-      {/* Provider & Policy Engine Cards */}
-      <div className="grid gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-5 border border-[#D7C7B5] bg-[#FFFFFF] p-5 space-y-3">
-          <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#9A9A8A]">
-            Voice Provider Status
-          </p>
-          <p className="font-serif text-xl font-semibold text-[#24221F]">
-            {health?.voice_provider.name ?? 'gemini_live'}
-          </p>
-          <p className="font-mono text-xs text-[#24221F]">
-            Model: {health?.voice_provider.model ?? '—'}
-          </p>
-          <p className="text-xs text-[#9A9A8A]">{health?.voice_provider.detail}</p>
-        </div>
-
-        <div className="lg:col-span-7 border border-[#D7C7B5] bg-[#FFFFFF] p-5">
-          <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#A34B3D]">
-            Enforced Brand Policies (Backend Independent of LLM)
-          </p>
-          <ul className="mt-3 space-y-1.5 text-xs text-[#24221F]">
-            {(health?.policy_rules ?? []).map((rule) => (
-              <li key={rule}>{rule}</li>
-            ))}
-          </ul>
-        </div>
+    <div className="space-y-6">
+      <div className="border-b border-[#D7C7B5] pb-5">
+        <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#A34B3D]">
+          Aura Skincare Fulfilment
+        </p>
+        <h1 className="mt-1 font-serif text-3xl font-semibold text-[#24221F]">
+          Orders & Policy Inspector
+        </h1>
+        <p className="mt-1 text-sm text-[#9A9A8A]">
+          Inspect seeded customer orders, verification PINs, courier notes, and live PolicyEngine
+          eligibility.
+        </p>
       </div>
 
       {/* Filters */}
@@ -169,6 +90,12 @@ export function OrdersPage() {
           />
         </div>
       </div>
+
+      {error && (
+        <div className="border border-[#A34B3D] bg-[#A34B3D]/10 px-4 py-3 text-xs text-[#A34B3D]">
+          {error}
+        </div>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-12">
         <div className="lg:col-span-7 border border-[#D7C7B5] bg-[#FFFFFF] overflow-hidden">

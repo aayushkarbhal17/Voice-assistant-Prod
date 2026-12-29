@@ -28,6 +28,7 @@ class Settings(BaseSettings):
     voice_model: str = DEFAULT_GEMINI_LIVE_MODEL
     gemini_api_version: str = "v1beta"
 
+    silence_auto_end_enabled: bool = True
     silence_checkin_seconds: int = 15
     silence_end_seconds: int = 30
 

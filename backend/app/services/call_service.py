@@ -18,7 +18,7 @@ class CallNotFoundError(Exception):
     """Raised when a call ID does not exist."""
 
 
-def _derive_intent_and_sentiment(call: Call, transcripts: list[TranscriptEntry]) -> tuple[str, str]:
+def derive_intent_and_sentiment(call: Call, transcripts: list[TranscriptEntry]) -> tuple[str, str]:
     customer_text = " ".join(t.text for t in transcripts if t.speaker == "customer").lower()
 
     intent = call.customer_intent
@@ -160,7 +160,7 @@ def end_call(db: Session, call_id: str, payload: CallEndRequest) -> Call:
         call.avg_response_latency_ms = round(sum(latencies) / len(latencies), 1)
         call.max_response_latency_ms = round(max(latencies), 1)
 
-    intent, sentiment = _derive_intent_and_sentiment(call, call.transcripts)
+    intent, sentiment = derive_intent_and_sentiment(call, call.transcripts)
     call.customer_intent = intent
     call.customer_sentiment = sentiment
 

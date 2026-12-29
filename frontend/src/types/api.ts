@@ -3,6 +3,12 @@ export interface HealthResponse {
   app: string;
   environment: string;
   database: string;
+  active_sessions?: number;
+  silence_watchdog?: {
+    enabled: boolean;
+    checkin_seconds: number;
+    end_seconds: number;
+  };
   voice_provider: {
     name: string;
     configured: boolean;
