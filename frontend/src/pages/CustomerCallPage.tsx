@@ -3,41 +3,79 @@ import { Link } from 'react-router-dom';
 import {
   Phone,
   PhoneOff,
-  Sparkles,
+  Mic,
+  MicOff,
   Globe,
-  ShieldCheck,
-  Sliders,
-  AlertCircle,
-  Radio,
-  Package,
+  Clock,
+  Wifi,
+  WifiOff,
+  AlertTriangle,
+  ArrowUpRight,
+  Send,
 } from 'lucide-react';
 import { api, WS_BASE } from '../api/client';
-import type { CallDetail, HealthResponse, TranscriptEntry, VoiceSettings } from '../types/api';
+import { describeMicrophoneError, VoiceAudioEngine } from '../audio/voiceAudioEngine';
+import { EditorialWaveform } from '../components/EditorialWaveform';
 import { StatusBadge } from '../components/StatusBadge';
+import type {
+  CallDetail,
+  HandoffDetails,
+  HealthResponse,
+  LanguageModeOption,
+  TranscriptEntry,
+  VoiceSettings,
+} from '../types/api';
 
 const LANGUAGE_LABELS: Record<string, string> = {
-  'en-IN': 'English (India)',
-  'hi-IN': 'Hindi (हिन्दी)',
-  'ta-IN': 'Tamil (தமிழ்)',
-  'bn-IN': 'Bengali (বাংলা)',
-  'mr-IN': 'Marathi (मराठी)',
+  auto: 'Auto-detect (EN / HI / Hinglish)',
+  en: 'English',
+  hi: 'Hindi (हिन्दी)',
+  hinglish: 'Hinglish',
 };
+
+type AriaConvState =
+  | 'idle'
+  | 'connecting'
+  | 'listening'
+  | 'thinking'
+  | 'speaking'
+  | 'interrupted'
+  | 'ended';
 
 export function CustomerCallPage() {
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
-  const [language, setLanguage] = useState('en-IN');
+  const [languageMode, setLanguageMode] = useState<LanguageModeOption>('auto');
+  const [detectedLanguage, setDetectedLanguage] = useState<string | null>(null);
   const [customerName, setCustomerName] = useState('');
   const [orderId, setOrderId] = useState('');
+  const [textDraft, setTextDraft] = useState('');
 
   const [activeCall, setActiveCall] = useState<CallDetail | null>(null);
   const [transcript, setTranscript] = useState<TranscriptEntry[]>([]);
-  const [wsConnected, setWsConnected] = useState(false);
-  const [elapsedSeconds, setElapsedSeconds] = useState(0);
-  const [isBusy, setIsBusy] = useState(false);
+  const [ariaState, setAriaState] = useState<AriaConvState>('idle');
+  const [wsStatus, setWsStatus] = useState<'disconnected' | 'connecting' | 'connected'>('disconnected');
+  const [micStatus, setMicStatus] = useState<'idle' | 'active' | 'error'>('idle');
+  const [micError, setMicError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [latestLatencyMs, setLatestLatencyMs] = useState<number | null>(null);
+  const [handoffInfo, setHandoffInfo] = useState<HandoffDetails | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
+  const [waveLevels, setWaveLevels] = useState<number[]>(Array.from({ length: 36 }, () => 0.08));
 
   const wsRef = useRef<WebSocket | null>(null);
+  const audioEngineRef = useRef<VoiceAudioEngine | null>(null);
+  const ariaStateRef = useRef<AriaConvState>('idle');
+  const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    ariaStateRef.current = ariaState;
+  }, [ariaState]);
+
+  useEffect(() => {
+    transcriptEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [transcript]);
 
   useEffect(() => {
     let mounted = true;
@@ -46,7 +84,7 @@ export function CustomerCallPage() {
         if (!mounted) return;
         setVoiceSettings(cfg);
         setHealth(healthData);
-        setLanguage(cfg.default_language);
+        setLanguageMode((cfg.language_mode as LanguageModeOption) || 'auto');
       })
       .catch((err: unknown) => {
         if (!mounted) return;
@@ -56,16 +94,35 @@ export function CustomerCallPage() {
     return () => {
       mounted = false;
       wsRef.current?.close();
+      void audioEngineRef.current?.stop();
     };
   }, []);
 
   useEffect(() => {
     if (!activeCall || activeCall.ended_at) return;
-    const timer = window.setInterval(() => {
-      setElapsedSeconds((prev) => prev + 1);
-    }, 1000);
+    const timer = window.setInterval(() => setElapsedSeconds((prev) => prev + 1), 1000);
     return () => window.clearInterval(timer);
   }, [activeCall]);
+
+  useEffect(() => {
+    let rafId = 0;
+    const tick = () => {
+      const engine = audioEngineRef.current;
+      const state = ariaStateRef.current;
+      if (engine && (state === 'listening' || state === 'speaking')) {
+        setWaveLevels(engine.getAmplitudeBars(36, state === 'speaking' ? 'speaking' : 'listening'));
+      } else if (state === 'thinking') {
+        setWaveLevels(
+          Array.from({ length: 36 }, (_, i) => 0.14 + 0.08 * Math.sin(Date.now() / 220 + i * 0.4)),
+        );
+      } else {
+        setWaveLevels(Array.from({ length: 36 }, () => 0.08));
+      }
+      rafId = window.requestAnimationFrame(tick);
+    };
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, []);
 
   const formatDuration = (totalSeconds: number) => {
     const mins = Math.floor(totalSeconds / 60)
@@ -77,11 +134,41 @@ export function CustomerCallPage() {
 
   const handleStartCall = async () => {
     setError(null);
+    setMicError(null);
+    setHandoffInfo(null);
+    setLatestLatencyMs(null);
+    setDetectedLanguage(null);
     setIsBusy(true);
+    setAriaState('connecting');
+    setWsStatus('connecting');
+
     try {
+      const engine = new VoiceAudioEngine();
+      engine.setPlaybackRate(voiceSettings?.speaking_rate ?? 1.0);
+      audioEngineRef.current = engine;
+
+      // Capture microphone first so permission errors are reported clearly before opening call
+      try {
+        await engine.startCapture((pcm16Buffer) => {
+          if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+            wsRef.current.send(pcm16Buffer);
+          }
+        });
+        setMicStatus('active');
+      } catch (micErr: unknown) {
+        setMicStatus('error');
+        setMicError(describeMicrophoneError(micErr));
+        await engine.stop();
+        audioEngineRef.current = null;
+        setAriaState('idle');
+        setWsStatus('disconnected');
+        setIsBusy(false);
+        return;
+      }
+
       const created = await api.createCall({
         customer_name: customerName.trim() || undefined,
-        language,
+        language: languageMode,
         order_id: orderId.trim() || undefined,
       });
       setActiveCall(created);
@@ -89,38 +176,83 @@ export function CustomerCallPage() {
       setElapsedSeconds(0);
 
       const ws = new WebSocket(`${WS_BASE}/calls/${encodeURIComponent(created.id)}`);
+      ws.binaryType = 'arraybuffer';
       wsRef.current = ws;
 
-      ws.onopen = () => setWsConnected(true);
-      ws.onclose = () => setWsConnected(false);
-      ws.onerror = () => setWsConnected(false);
+      ws.onopen = () => {
+        setWsStatus('connected');
+      };
+
+      ws.onclose = () => {
+        setWsStatus('disconnected');
+        void audioEngineRef.current?.stop();
+        audioEngineRef.current = null;
+        setMicStatus('idle');
+        setAriaState((prev) => (prev === 'idle' ? 'idle' : 'ended'));
+      };
+
+      ws.onerror = () => {
+        setError('WebSocket connection encountered an interruption.');
+      };
+
       ws.onmessage = (event) => {
+        if (event.data instanceof ArrayBuffer) {
+          audioEngineRef.current?.enqueueOutputPcm24k(event.data);
+          return;
+        }
         try {
           const msg = JSON.parse(event.data as string) as {
             type?: string;
+            state?: AriaConvState;
+            entry?: TranscriptEntry;
+            latency_ms?: number;
+            speaking_rate?: number;
+            details?: HandoffDetails;
             detail?: string;
-            provider?: string;
-            configured?: boolean;
+            reason?: string;
+            tool_name?: string;
+            status?: string;
           };
-          if (msg.type === 'provider_status' && msg.detail) {
-            setTranscript((prev) => [
-              ...prev,
-              {
-                id: Date.now(),
-                call_id: created.id,
-                speaker: 'system',
-                text: `WebSocket ready (${msg.provider ?? 'unconfigured'}): ${msg.detail}`,
-                language,
-                timestamp: new Date().toISOString(),
-              },
-            ]);
+
+          if (msg.type === 'session_ready') {
+            if (typeof msg.speaking_rate === 'number') {
+              audioEngineRef.current?.setPlaybackRate(msg.speaking_rate);
+            }
+            setAriaState('listening');
+          } else if (msg.type === 'aria_state' && msg.state) {
+            setAriaState(msg.state);
+          } else if (msg.type === 'barge_in') {
+            audioEngineRef.current?.bargeInStop();
+            setAriaState('interrupted');
+          } else if (msg.type === 'transcript' && msg.entry) {
+            const entry = msg.entry;
+            if (entry.language) setDetectedLanguage(entry.language);
+            setTranscript((prev) =>
+              prev.some((p) => p.id === entry.id) ? prev : [...prev, entry],
+            );
+          } else if (msg.type === 'latency' && typeof msg.latency_ms === 'number') {
+            setLatestLatencyMs(msg.latency_ms);
+          } else if (msg.type === 'settings_applied' && typeof msg.speaking_rate === 'number') {
+            audioEngineRef.current?.setPlaybackRate(msg.speaking_rate);
+          } else if (msg.type === 'handoff' && msg.details) {
+            setHandoffInfo(msg.details);
+          } else if (msg.type === 'call_ended') {
+            setAriaState('ended');
+            ws.close();
+          } else if (msg.type === 'error' && msg.detail) {
+            setError(msg.detail);
           }
         } catch {
-          // Ignore non-JSON frames
+          // Ignore malformed JSON frames
         }
       };
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to initialize call session.');
+      setError(err instanceof Error ? err.message : 'Failed to start voice call.');
+      await audioEngineRef.current?.stop();
+      audioEngineRef.current = null;
+      setMicStatus('idle');
+      setAriaState('idle');
+      setWsStatus('disconnected');
     } finally {
       setIsBusy(false);
     }
@@ -128,267 +260,357 @@ export function CustomerCallPage() {
 
   const handleEndCall = async () => {
     if (!activeCall) return;
-    setError(null);
     setIsBusy(true);
     try {
-      wsRef.current?.close();
+      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        wsRef.current.send(JSON.stringify({ type: 'end_call' }));
+        wsRef.current.close();
+      }
       wsRef.current = null;
-      setWsConnected(false);
+      await audioEngineRef.current?.stop();
+      audioEngineRef.current = null;
+      setMicStatus('idle');
+      setWsStatus('disconnected');
 
-      const outcome = health?.voice_provider.configured ? 'disconnected' : 'unconfigured';
-      const ended = await api.endCall(activeCall.id, {
-        outcome,
-        summary: health?.voice_provider.configured
-          ? 'Call ended by customer.'
-          : 'Session closed in Phase 1 (voice provider not yet configured).',
-      });
+      const outcome = handoffInfo
+        ? 'handoff_required'
+        : health?.voice_provider.configured
+          ? 'resolved'
+          : 'unconfigured';
+
+      const ended = await api.endCall(activeCall.id, { outcome });
       setActiveCall(ended);
       setTranscript(ended.transcripts ?? []);
+      setAriaState('ended');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to end call session.');
+      setError(err instanceof Error ? err.message : 'Failed to close call session.');
     } finally {
       setIsBusy(false);
     }
   };
 
-  const isCallInProgress = Boolean(activeCall && !activeCall.ended_at);
-  const supportedLanguages = voiceSettings?.supported_languages ?? ['en-IN', 'hi-IN'];
+  const handleSendTextTurn = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!textDraft.trim() || !wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
+    wsRef.current.send(JSON.stringify({ type: 'text_input', text: textDraft.trim() }));
+    setTextDraft('');
+  };
+
+  const isCallInProgress = Boolean(activeCall && !activeCall.ended_at && ariaState !== 'ended');
+
+  const statusText: Record<AriaConvState, string> = {
+    idle: voiceSettings?.is_active === false ? 'Concierge Paused' : 'Ready to Speak',
+    connecting: 'Establishing Voice Session',
+    listening: 'Listening to You',
+    thinking: 'Checking Aura Records',
+    speaking: 'Aria is Speaking',
+    interrupted: 'Listening (Interrupted)',
+    ended: 'Call Completed',
+  };
 
   return (
-    <div className="min-h-screen bg-[#09090d] text-zinc-100 flex flex-col">
-      {/* Consumer Top Bar */}
-      <header className="border-b border-zinc-800/70 bg-[#0b0b10]/90 backdrop-blur">
-        <div className="mx-auto flex max-w-5xl items-center justify-between px-4 py-4 sm:px-6">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-violet-500 to-indigo-600 text-white shadow-md shadow-violet-950/50">
-              <Sparkles className="h-4 w-4" />
-            </div>
-            <div>
-              <h1 className="text-sm font-semibold tracking-tight text-zinc-100">
-                {voiceSettings?.brand_name ?? 'Aura Skincare'}
-              </h1>
-              <p className="text-xs text-zinc-400">
-                {voiceSettings?.agent_name ?? 'Aria'} • Multilingual Customer Support
-              </p>
-            </div>
+    <div className="min-h-screen bg-[#F1EDE5] text-[#24221F] flex flex-col">
+      {/* Editorial Top Header */}
+      <header className="border-b border-[#D7C7B5] bg-[#F1EDE5]">
+        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-8">
+          <div className="flex items-baseline gap-4">
+            <span className="font-serif text-2xl font-semibold tracking-tight text-[#24221F]">
+              Aura Skincare
+            </span>
+            <span className="hidden font-mono text-[11px] uppercase tracking-[0.18em] text-[#9A9A8A] sm:inline">
+              Voice Concierge • {voiceSettings?.agent_name ?? 'Aria'}
+            </span>
           </div>
 
           <Link
             to="/dashboard"
-            className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#121218] px-3 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-violet-500/40 hover:text-white"
+            className="inline-flex items-center gap-1.5 border border-[#24221F] bg-[#FFFFFF] px-3.5 py-1.5 text-xs font-medium text-[#24221F] transition-colors hover:bg-[#24221F] hover:text-[#F1EDE5]"
           >
-            <Sliders className="h-3.5 w-3.5 text-violet-400" />
-            Manager Dashboard
+            Operations Console
+            <ArrowUpRight className="h-3.5 w-3.5" />
           </Link>
         </div>
       </header>
 
-      {/* Main Centered Customer Call Stage */}
-      <main className="mx-auto flex w-full max-w-5xl flex-1 flex-col gap-6 px-4 py-8 sm:px-6 lg:grid lg:grid-cols-12 lg:items-start">
-        {/* Call Control Card */}
-        <section className="lg:col-span-7 rounded-2xl border border-zinc-800/80 bg-[#101016] p-6 sm:p-8 shadow-xl shadow-black/40">
-          <div className="flex items-center justify-between gap-3">
-            <div className="inline-flex items-center gap-2 rounded-full border border-zinc-800 bg-[#15151e] px-3 py-1 text-xs text-zinc-300">
-              <Radio
-                className={`h-3 w-3 ${
-                  isCallInProgress
-                    ? 'text-violet-400 animate-pulse'
-                    : voiceSettings?.is_active
-                      ? 'text-emerald-400'
-                      : 'text-amber-400'
-                }`}
-              />
-              {isCallInProgress
-                ? `Session Active • ${formatDuration(elapsedSeconds)}`
-                : voiceSettings?.is_active === false
-                  ? 'Aria is Currently Paused'
-                  : 'Ready to Connect'}
-            </div>
-
-            {activeCall && <StatusBadge value={activeCall.status} />}
-          </div>
-
-          {/* Ambient Voice Orb */}
-          <div className="my-8 flex flex-col items-center text-center">
-            <div className="relative flex h-36 w-36 items-center justify-center">
-              <div
-                className={`absolute inset-0 rounded-full bg-gradient-to-tr from-violet-600/25 via-indigo-500/20 to-fuchsia-500/15 blur-xl transition-all duration-500 ${
-                  isCallInProgress ? 'scale-110 opacity-100 animate-orb-idle' : 'opacity-60'
-                }`}
-              />
-              <div
-                className={`relative flex h-28 w-28 items-center justify-center rounded-full border transition-colors ${
-                  isCallInProgress
-                    ? 'border-violet-400/60 bg-gradient-to-b from-violet-500/20 to-indigo-950/50'
-                    : 'border-zinc-800 bg-[#14141d]'
-                }`}
-              >
-                <Sparkles
-                  className={`h-8 w-8 transition-colors ${
-                    isCallInProgress ? 'text-violet-300' : 'text-zinc-400'
-                  }`}
-                />
-              </div>
-            </div>
-
-            <h2 className="mt-4 text-xl font-semibold tracking-tight text-zinc-100">
-              Speak with {voiceSettings?.agent_name ?? 'Aria'}
-            </h2>
-            <p className="mt-2 max-w-md text-sm text-zinc-400">
-              {voiceSettings?.greeting_message ??
-                'Ask about order tracking, shipping, returns, or cancellations.'}
-            </p>
-          </div>
-
-          {/* Honest Phase 1 Provider Banner */}
-          {health && !health.voice_provider.configured && (
-            <div className="mb-6 flex items-start gap-3 rounded-xl border border-indigo-500/25 bg-indigo-500/10 p-3.5 text-xs text-indigo-200">
-              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-indigo-400" />
-              <div>
-                <p className="font-medium text-indigo-100">
-                  Phase 1 Voice Adapter: {health.voice_provider.name}
-                </p>
-                <p className="mt-0.5 text-indigo-200/80">
-                  Call session creation, database persistence, and WebSocket transport are active.
-                  Live AI speech streaming will connect in Phase 2 when a voice provider key is configured.
-                </p>
-              </div>
-            </div>
-          )}
-
-          {error && (
-            <div className="mb-6 rounded-xl border border-rose-500/30 bg-rose-500/10 p-3.5 text-xs text-rose-200">
-              {error}
-            </div>
-          )}
-
-          {/* Pre-call Options */}
-          <div className="grid gap-4 sm:grid-cols-2">
+      {/* Main Content */}
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-8">
+        <div className="grid gap-8 lg:grid-cols-12">
+          {/* Left Column: Voice Stage & Controls */}
+          <section className="lg:col-span-7 border border-[#D7C7B5] bg-[#FFFFFF] p-6 sm:p-8 flex flex-col justify-between">
             <div>
-              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-zinc-400">
-                <Globe className="h-3.5 w-3.5 text-violet-400" />
-                Preferred Language
-              </label>
-              <select
-                value={language}
-                disabled={isCallInProgress}
-                onChange={(e) => setLanguage(e.target.value)}
-                className="w-full rounded-lg border border-zinc-800 bg-[#15151d] px-3 py-2 text-sm text-zinc-100 outline-none focus:border-violet-500 disabled:opacity-60"
-              >
-                {supportedLanguages.map((code) => (
-                  <option key={code} value={code}>
-                    {LANGUAGE_LABELS[code] ?? code}
-                  </option>
-                ))}
-              </select>
-            </div>
+              {/* Status Strip */}
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D7C7B5] pb-4">
+                <div className="flex items-center gap-2.5">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      ariaState === 'speaking'
+                        ? 'bg-[#A34B3D]'
+                        : ariaState === 'listening'
+                          ? 'bg-[#24221F]'
+                          : 'bg-[#9A9A8A]'
+                    }`}
+                  />
+                  <span className="font-mono text-xs uppercase tracking-[0.12em] text-[#24221F]">
+                    {statusText[ariaState]}
+                  </span>
+                </div>
 
-            <div>
-              <label className="mb-1.5 flex items-center gap-1.5 text-xs font-medium text-zinc-400">
-                <Package className="h-3.5 w-3.5 text-indigo-400" />
-                Order ID (Optional)
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. ORD-101"
-                value={orderId}
-                disabled={isCallInProgress}
-                onChange={(e) => setOrderId(e.target.value)}
-                className="w-full rounded-lg border border-zinc-800 bg-[#15151d] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-violet-500 disabled:opacity-60"
-              />
-            </div>
+                <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-[#9A9A8A]">
+                  <span className="inline-flex items-center gap-1">
+                    {wsStatus === 'connected' ? (
+                      <Wifi className="h-3.5 w-3.5 text-[#24221F]" />
+                    ) : (
+                      <WifiOff className="h-3.5 w-3.5 text-[#9A9A8A]" />
+                    )}
+                    {wsStatus}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    {micStatus === 'active' ? (
+                      <Mic className="h-3.5 w-3.5 text-[#A34B3D]" />
+                    ) : (
+                      <MicOff className="h-3.5 w-3.5 text-[#9A9A8A]" />
+                    )}
+                    mic {micStatus}
+                  </span>
+                  <span className="inline-flex items-center gap-1 text-[#24221F]">
+                    <Clock className="h-3.5 w-3.5 text-[#9A9A8A]" />
+                    {formatDuration(elapsedSeconds)}
+                  </span>
+                </div>
+              </div>
 
-            <div className="sm:col-span-2">
-              <label className="mb-1.5 block text-xs font-medium text-zinc-400">
-                Your Name (Optional)
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. Priya Sharma"
-                value={customerName}
-                disabled={isCallInProgress}
-                onChange={(e) => setCustomerName(e.target.value)}
-                className="w-full rounded-lg border border-zinc-800 bg-[#15151d] px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-600 outline-none focus:border-violet-500 disabled:opacity-60"
-              />
-            </div>
-          </div>
+              {/* Editorial Title & Custom Waveform */}
+              <div className="py-6 text-center">
+                <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#A34B3D]">
+                  Multilingual Support
+                </p>
+                <h1 className="mt-2 font-serif text-4xl font-semibold tracking-tight text-[#24221F] sm:text-5xl">
+                  Speak with {voiceSettings?.agent_name ?? 'Aria'}
+                </h1>
+                <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-[#9A9A8A]">
+                  {voiceSettings?.greeting_message ??
+                    'Ask about order tracking, cancellations, returns, or delivery details in English, Hindi, or Hinglish.'}
+                </p>
 
-          {/* Start / End Controls */}
-          <div className="mt-6 flex flex-wrap items-center gap-3">
-            {!isCallInProgress ? (
-              <button
-                type="button"
-                disabled={isBusy || voiceSettings?.is_active === false}
-                onClick={handleStartCall}
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-violet-600 to-indigo-600 px-5 py-3 text-sm font-medium text-white shadow-lg shadow-violet-950/40 transition-all hover:from-violet-500 hover:to-indigo-500 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Phone className="h-4 w-4" />
-                {isBusy ? 'Connecting...' : 'Start Call'}
-              </button>
-            ) : (
-              <button
-                type="button"
-                disabled={isBusy}
-                onClick={handleEndCall}
-                className="inline-flex flex-1 items-center justify-center gap-2 rounded-xl border border-rose-500/40 bg-rose-500/15 px-5 py-3 text-sm font-medium text-rose-200 transition-colors hover:bg-rose-500/25 disabled:opacity-50"
-              >
-                <PhoneOff className="h-4 w-4" />
-                {isBusy ? 'Ending...' : 'End Call'}
-              </button>
-            )}
-          </div>
-        </section>
+                <div className="mt-6">
+                  <EditorialWaveform levels={waveLevels} state={ariaState} />
+                </div>
 
-        {/* Live Transcript & Policy Highlights */}
-        <aside className="lg:col-span-5 flex flex-col gap-5">
-          <div className="rounded-2xl border border-zinc-800/80 bg-[#101016] p-5">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-zinc-100">Live Session Log</h3>
-              <span className="font-mono text-[11px] text-zinc-500">
-                {wsConnected ? 'WS Connected' : activeCall ? activeCall.id : 'Idle'}
-              </span>
-            </div>
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-4 font-mono text-[11px] text-[#9A9A8A]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <Globe className="h-3.5 w-3.5 text-[#24221F]" />
+                    {detectedLanguage
+                      ? `Detected: ${detectedLanguage}`
+                      : LANGUAGE_LABELS[languageMode]}
+                  </span>
+                  {latestLatencyMs !== null && (
+                    <span>Response latency: {Math.round(latestLatencyMs)} ms</span>
+                  )}
+                </div>
+              </div>
 
-            <div className="mt-4 max-h-72 space-y-3 overflow-y-auto pr-1">
-              {transcript.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-zinc-800 bg-[#0d0d12] p-6 text-center">
-                  <p className="text-xs text-zinc-400">
-                    Start a call to initialize a real session record and inspect live transcript events.
+              {/* Warnings & Errors */}
+              {health && !health.voice_provider.configured && (
+                <div className="mb-5 border border-[#A34B3D]/40 bg-[#F1EDE5] p-3.5 text-xs text-[#24221F]">
+                  <p className="font-medium text-[#A34B3D]">
+                    Gemini Live API Key Not Configured
+                  </p>
+                  <p className="mt-1 text-[#24221F]/80">
+                    {health.voice_provider.detail}
                   </p>
                 </div>
-              ) : (
-                transcript.map((entry) => (
-                  <div
-                    key={`${entry.id}-${entry.timestamp}`}
-                    className="rounded-xl border border-zinc-800/80 bg-[#15151d] p-3"
-                  >
-                    <div className="flex items-center justify-between text-[11px] text-zinc-500">
-                      <span className="font-medium uppercase tracking-wider text-violet-300">
-                        {entry.speaker}
-                      </span>
-                      <span>{new Date(entry.timestamp).toLocaleTimeString()}</span>
-                    </div>
-                    <p className="mt-1.5 text-xs leading-relaxed text-zinc-200">{entry.text}</p>
+              )}
+
+              {micError && (
+                <div className="mb-5 flex items-start gap-2.5 border border-[#A34B3D] bg-[#A34B3D]/10 p-3.5 text-xs text-[#24221F]">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#A34B3D]" />
+                  <div>
+                    <p className="font-semibold text-[#A34B3D]">Microphone Permission Required</p>
+                    <p className="mt-0.5">{micError}</p>
                   </div>
-                ))
+                </div>
+              )}
+
+              {error && (
+                <div className="mb-5 border border-[#A34B3D] bg-[#A34B3D]/10 p-3.5 text-xs text-[#A34B3D]">
+                  {error}
+                </div>
+              )}
+
+              {handoffInfo && (
+                <div className="mb-5 border border-[#24221F] bg-[#F1EDE5] p-4 text-xs">
+                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#A34B3D]">
+                    Escalated to Human Specialist
+                  </p>
+                  <p className="mt-1 font-medium text-[#24221F]">
+                    Customer: {handoffInfo.customer_name} • Order: {handoffInfo.verified_order}
+                  </p>
+                  <p className="mt-1 text-[#24221F]/80">Reason: {handoffInfo.reason}</p>
+                  <p className="mt-1 text-[#9A9A8A]">{handoffInfo.conversation_summary}</p>
+                </div>
+              )}
+
+              {/* Call Pre-Settings */}
+              <div className="grid gap-4 border-t border-[#D7C7B5] pt-5 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
+                    Language
+                  </label>
+                  <select
+                    value={languageMode}
+                    disabled={isCallInProgress}
+                    onChange={(e) => setLanguageMode(e.target.value as LanguageModeOption)}
+                    className="w-full border border-[#D7C7B5] bg-[#F1EDE5]/60 px-2.5 py-2 text-xs text-[#24221F] outline-none focus:border-[#24221F] disabled:opacity-60"
+                  >
+                    <option value="auto">Auto-detect</option>
+                    <option value="en">English</option>
+                    <option value="hi">Hindi</option>
+                    <option value="hinglish">Hinglish</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
+                    Your Name
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="Optional"
+                    value={customerName}
+                    disabled={isCallInProgress}
+                    onChange={(e) => setCustomerName(e.target.value)}
+                    className="w-full border border-[#D7C7B5] bg-[#F1EDE5]/60 px-2.5 py-2 text-xs text-[#24221F] placeholder:text-[#9A9A8A] outline-none focus:border-[#24221F] disabled:opacity-60"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
+                    Order ID
+                  </label>
+                  <input
+                    type="text"
+                    placeholder="e.g. ORD-101"
+                    value={orderId}
+                    disabled={isCallInProgress}
+                    onChange={(e) => setOrderId(e.target.value)}
+                    className="w-full border border-[#D7C7B5] bg-[#F1EDE5]/60 px-2.5 py-2 font-mono text-xs text-[#24221F] placeholder:text-[#9A9A8A] outline-none focus:border-[#24221F] disabled:opacity-60"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Start / End Controls */}
+            <div className="mt-6 flex items-center gap-3 pt-2">
+              {!isCallInProgress ? (
+                <button
+                  type="button"
+                  disabled={isBusy || voiceSettings?.is_active === false}
+                  onClick={handleStartCall}
+                  className="inline-flex flex-1 items-center justify-center gap-2.5 bg-[#A34B3D] px-6 py-3.5 text-sm font-medium text-[#FFFFFF] transition-colors hover:bg-[#8c3d31] disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Phone className="h-4 w-4" />
+                  {isBusy ? 'Connecting Microphone & Session...' : 'Start Call'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isBusy}
+                  onClick={handleEndCall}
+                  className="inline-flex flex-1 items-center justify-center gap-2.5 border border-[#24221F] bg-[#24221F] px-6 py-3.5 text-sm font-medium text-[#F1EDE5] transition-colors hover:bg-[#A34B3D] hover:border-[#A34B3D] disabled:opacity-50"
+                >
+                  <PhoneOff className="h-4 w-4" />
+                  {isBusy ? 'Ending Call...' : 'End Call'}
+                </button>
               )}
             </div>
-          </div>
+          </section>
 
-          <div className="rounded-2xl border border-zinc-800/80 bg-[#101016] p-5">
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-              <ShieldCheck className="h-4 w-4 text-violet-400" />
-              Aura Skincare Support Policies
+          {/* Right Column: Live Transcript & Policy Summary */}
+          <aside className="lg:col-span-5 flex flex-col gap-6">
+            <div className="border border-[#D7C7B5] bg-[#FFFFFF] p-6 flex flex-col h-[460px]">
+              <div className="flex items-center justify-between border-b border-[#D7C7B5] pb-3">
+                <h2 className="font-serif text-xl font-semibold text-[#24221F]">
+                  Live Transcript
+                </h2>
+                <div className="flex items-center gap-2">
+                  {activeCall && <StatusBadge value={activeCall.status} />}
+                </div>
+              </div>
+
+              <div className="mt-4 flex-1 space-y-3 overflow-y-auto pr-1">
+                {transcript.length === 0 ? (
+                  <div className="flex h-full items-center justify-center border border-dashed border-[#D7C7B5] bg-[#F1EDE5]/50 p-6 text-center">
+                    <p className="text-xs leading-relaxed text-[#9A9A8A]">
+                      Press Start Call and allow microphone access. Spoken utterances from you and
+                      Aria appear here in real time.
+                    </p>
+                  </div>
+                ) : (
+                  transcript.map((entry) => (
+                    <div
+                      key={`${entry.id}-${entry.timestamp}`}
+                      className={`border p-3 ${
+                        entry.speaker === 'aria'
+                          ? 'border-[#D7C7B5] bg-[#F1EDE5]/60'
+                          : entry.speaker === 'customer'
+                            ? 'border-[#24221F]/25 bg-[#FFFFFF]'
+                            : 'border-[#D7C7B5] bg-[#F1EDE5]/30'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
+                        <span
+                          className={
+                            entry.speaker === 'aria' ? 'text-[#A34B3D] font-semibold' : 'text-[#24221F]'
+                          }
+                        >
+                          {entry.speaker}
+                          {entry.interrupted ? ' (interrupted)' : ''}
+                        </span>
+                        <span>
+                          {entry.latency_ms ? `${Math.round(entry.latency_ms)}ms • ` : ''}
+                          {new Date(entry.timestamp).toLocaleTimeString()}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-xs leading-relaxed text-[#24221F]">{entry.text}</p>
+                    </div>
+                  ))
+                )}
+                <div ref={transcriptEndRef} />
+              </div>
+
+              {isCallInProgress && wsStatus === 'connected' && health?.voice_provider.configured && (
+                <form onSubmit={handleSendTextTurn} className="mt-3 flex gap-2 border-t border-[#D7C7B5] pt-3">
+                  <input
+                    type="text"
+                    placeholder="Optional typed message..."
+                    value={textDraft}
+                    onChange={(e) => setTextDraft(e.target.value)}
+                    className="flex-1 border border-[#D7C7B5] bg-[#F1EDE5]/50 px-3 py-1.5 text-xs text-[#24221F] placeholder:text-[#9A9A8A] outline-none focus:border-[#24221F]"
+                  />
+                  <button
+                    type="submit"
+                    className="inline-flex items-center gap-1 border border-[#24221F] bg-[#24221F] px-3 py-1.5 text-xs text-[#F1EDE5] hover:bg-[#A34B3D] hover:border-[#A34B3D]"
+                  >
+                    <Send className="h-3 w-3" />
+                  </button>
+                </form>
+              )}
             </div>
-            <ul className="mt-3 space-y-2 text-xs text-zinc-400">
-              <li>• Free shipping on orders ₹499+ (otherwise ₹50).</li>
-              <li>• Unopened returns accepted within 7 days of delivery.</li>
-              <li>• Damaged items: report within 48 hours with photos.</li>
-              <li>• Cancellations available only while order is Processing.</li>
-              <li>• Cash or UPI on Delivery up to ₹2,500.</li>
-            </ul>
-          </div>
-        </aside>
+
+            <div className="border border-[#D7C7B5] bg-[#FFFFFF] p-5">
+              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#9A9A8A]">
+                Aura Skincare Policies
+              </p>
+              <ul className="mt-3 space-y-1.5 text-xs text-[#24221F]/85">
+                <li>• Free shipping on orders ₹499+; ₹50 otherwise.</li>
+                <li>• Unopened returns within 7 days of delivery.</li>
+                <li>• Damaged items: report within 48 hours with photos.</li>
+                <li>• Cancellation permitted only in Processing status.</li>
+                <li>• Cash or UPI on Delivery up to ₹2,500.</li>
+              </ul>
+            </div>
+          </aside>
+        </div>
       </main>
     </div>
   );

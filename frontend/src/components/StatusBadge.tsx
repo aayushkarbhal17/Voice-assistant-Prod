@@ -3,28 +3,31 @@ interface StatusBadgeProps {
 }
 
 const STYLE_MAP: Record<string, string> = {
-  // Order statuses
-  Delivered: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25',
-  'Out for Delivery': 'bg-violet-500/15 text-violet-300 border-violet-500/30',
-  Shipped: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
-  Processing: 'bg-amber-500/10 text-amber-300 border-amber-500/25',
-  Cancelled: 'bg-rose-500/10 text-rose-300 border-rose-500/25',
-  // Call statuses
-  resolved: 'bg-emerald-500/10 text-emerald-300 border-emerald-500/25',
-  active: 'bg-violet-500/15 text-violet-300 border-violet-500/30',
-  pending_handoff: 'bg-amber-500/10 text-amber-300 border-amber-500/25',
-  awaiting_provider: 'bg-indigo-500/15 text-indigo-300 border-indigo-500/30',
-  ended: 'bg-zinc-800 text-zinc-300 border-zinc-700',
-  rejected: 'bg-rose-500/10 text-rose-300 border-rose-500/25',
+  Delivered: 'bg-[#24221F] text-[#F1EDE5] border-[#24221F]',
+  'Out for Delivery': 'bg-[#A34B3D]/10 text-[#A34B3D] border-[#A34B3D]/35',
+  Shipped: 'bg-[#D7C7B5]/45 text-[#24221F] border-[#D7C7B5]',
+  Processing: 'bg-[#FFFFFF] text-[#24221F] border-[#24221F]/40',
+  Cancelled: 'bg-[#A34B3D] text-[#FFFFFF] border-[#A34B3D]',
+  resolved: 'bg-[#24221F] text-[#F1EDE5] border-[#24221F]',
+  active: 'bg-[#A34B3D]/15 text-[#A34B3D] border-[#A34B3D]/40',
+  pending_handoff: 'bg-[#A34B3D] text-[#FFFFFF] border-[#A34B3D]',
+  awaiting_provider: 'bg-[#D7C7B5]/45 text-[#24221F] border-[#D7C7B5]',
+  ended: 'bg-[#F1EDE5] text-[#9A9A8A] border-[#D7C7B5]',
+  rejected: 'bg-[#A34B3D]/10 text-[#A34B3D] border-[#A34B3D]/30',
+  verified: 'bg-[#24221F] text-[#F1EDE5] border-[#24221F]',
+  unverified: 'bg-[#F1EDE5] text-[#9A9A8A] border-[#D7C7B5]',
+  failed: 'bg-[#A34B3D]/15 text-[#A34B3D] border-[#A34B3D]/40',
+  scored: 'bg-[#24221F] text-[#F1EDE5] border-[#24221F]',
+  insufficient_transcript: 'bg-[#F1EDE5] text-[#9A9A8A] border-[#D7C7B5]',
 };
 
 export function StatusBadge({ value }: StatusBadgeProps) {
-  const styles = STYLE_MAP[value] ?? 'bg-zinc-800/80 text-zinc-300 border-zinc-700';
+  const styles = STYLE_MAP[value] ?? 'bg-[#F1EDE5] text-[#24221F] border-[#D7C7B5]';
   const label = value.replace(/_/g, ' ');
 
   return (
     <span
-      className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium capitalize ${styles}`}
+      className={`inline-flex items-center border px-2 py-0.5 font-mono text-[11px] uppercase tracking-wider ${styles}`}
     >
       {label}
     </span>

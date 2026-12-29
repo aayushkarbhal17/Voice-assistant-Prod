@@ -1,11 +1,16 @@
 import type {
   CallDetail,
+  CallQualityReview,
   CallRecord,
   DashboardMetrics,
   HealthResponse,
+  LanguageModeOption,
   Order,
   OrderDetailResponse,
   ResetDemoResponse,
+  ToneOption,
+  VoiceCatalogItem,
+  VoiceOption,
   VoiceSettings,
   VoiceSettingsUpdatePayload,
 } from '../types/api';
@@ -33,7 +38,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       const body = (await response.json()) as { detail?: string };
       if (body.detail) detail = body.detail;
     } catch {
-      // Ignore JSON parse errors on non-JSON error payloads
+      // Ignore non-JSON error responses
     }
     throw new Error(detail);
   }
@@ -62,6 +67,8 @@ export const api = {
 
   getDashboardMetrics: () => request<DashboardMetrics>('/calls/metrics'),
 
+  listActiveCalls: () => request<CallRecord[]>('/calls/active'),
+
   listCalls: (limit = 50) => request<CallRecord[]>(`/calls?limit=${limit}`),
 
   getCallDetail: (callId: string) =>
@@ -86,11 +93,49 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  getVoiceCatalog: () => request<VoiceCatalogItem[]>('/settings/voices'),
+
   getVoiceSettings: () => request<VoiceSettings>('/settings/voice'),
 
   updateVoiceSettings: (payload: VoiceSettingsUpdatePayload) =>
     request<VoiceSettings>('/settings/voice', {
       method: 'PUT',
       body: JSON.stringify(payload),
+    }),
+
+  resetVoiceSettings: () =>
+    request<VoiceSettings>('/settings/voice/reset', {
+      method: 'POST',
+    }),
+
+  previewVoice: async (payload: {
+    voice_name: VoiceOption;
+    speaking_rate: number;
+    tone: ToneOption;
+    language_mode: LanguageModeOption;
+  }): Promise<Blob> => {
+    const response = await fetch(`${API_BASE}/settings/voice/preview`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+      let detail = `Voice preview failed (${response.status})`;
+      try {
+        const body = (await response.json()) as { detail?: string };
+        if (body.detail) detail = body.detail;
+      } catch {
+        // Ignore parse error
+      }
+      throw new Error(detail);
+    }
+    return response.blob();
+  },
+
+  listQualityReviews: () => request<CallQualityReview[]>('/quality/reviews'),
+
+  evaluateCallQuality: (callId: string) =>
+    request<CallQualityReview>(`/quality/calls/${encodeURIComponent(callId)}/evaluate`, {
+      method: 'POST',
     }),
 };

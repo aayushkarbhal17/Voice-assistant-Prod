@@ -2,10 +2,12 @@ import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { DashboardLayout } from './components/DashboardLayout';
 import { CustomerCallPage } from './pages/CustomerCallPage';
 import { DashboardOverviewPage } from './pages/DashboardOverviewPage';
+import { LiveAgentPage } from './pages/LiveAgentPage';
+import { VoiceStudioPage } from './pages/VoiceStudioPage';
 import { CallHistoryPage } from './pages/CallHistoryPage';
 import { CallDetailPage } from './pages/CallDetailPage';
+import { QualityReviewPage } from './pages/QualityReviewPage';
 import { OrdersPage } from './pages/OrdersPage';
-import { VoiceSettingsPage } from './pages/VoiceSettingsPage';
 
 export function App() {
   return (
@@ -15,10 +17,13 @@ export function App() {
 
         <Route path="/dashboard" element={<DashboardLayout />}>
           <Route index element={<DashboardOverviewPage />} />
+          <Route path="live" element={<LiveAgentPage />} />
+          <Route path="voice-studio" element={<VoiceStudioPage />} />
           <Route path="calls" element={<CallHistoryPage />} />
           <Route path="calls/:callId" element={<CallDetailPage />} />
+          <Route path="quality" element={<QualityReviewPage />} />
+          <Route path="settings" element={<OrdersPage />} />
           <Route path="orders" element={<OrdersPage />} />
-          <Route path="settings" element={<VoiceSettingsPage />} />
         </Route>
 
         <Route path="*" element={<Navigate to="/" replace />} />

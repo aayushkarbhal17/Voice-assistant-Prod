@@ -5,32 +5,35 @@ interface MetricCardProps {
   value: string | number;
   sublabel: string;
   icon: LucideIcon;
-  accent?: 'violet' | 'indigo' | 'emerald' | 'amber';
+  highlight?: boolean;
 }
 
-const ACCENT_MAP = {
-  violet: 'text-violet-400 bg-violet-500/10 border-violet-500/20',
-  indigo: 'text-indigo-400 bg-indigo-500/10 border-indigo-500/20',
-  emerald: 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20',
-  amber: 'text-amber-400 bg-amber-500/10 border-amber-500/20',
-};
-
-export function MetricCard({
-  label,
-  value,
-  sublabel,
-  icon: Icon,
-  accent = 'violet',
-}: MetricCardProps) {
+export function MetricCard({ label, value, sublabel, icon: Icon, highlight = false }: MetricCardProps) {
   return (
-    <div className="rounded-xl border border-zinc-800/90 bg-[#121218] p-5 transition-colors hover:border-zinc-700/80">
+    <div
+      className={`border p-5 ${
+        highlight
+          ? 'border-[#A34B3D] bg-[#FFFFFF]'
+          : 'border-[#D7C7B5] bg-[#FFFFFF]'
+      }`}
+    >
       <div className="flex items-start justify-between gap-4">
         <div>
-          <p className="text-xs font-medium tracking-wide text-zinc-400 uppercase">{label}</p>
-          <p className="mt-2 text-3xl font-semibold tracking-tight text-zinc-100">{value}</p>
-          <p className="mt-1.5 text-xs text-zinc-500">{sublabel}</p>
+          <p className="font-mono text-[11px] uppercase tracking-[0.14em] text-[#9A9A8A]">
+            {label}
+          </p>
+          <p className="mt-2 font-serif text-4xl font-semibold tracking-tight text-[#24221F]">
+            {value}
+          </p>
+          <p className="mt-2 text-xs text-[#9A9A8A]">{sublabel}</p>
         </div>
-        <div className={`rounded-lg border p-2.5 ${ACCENT_MAP[accent]}`}>
+        <div
+          className={`border p-2 ${
+            highlight
+              ? 'border-[#A34B3D]/30 bg-[#A34B3D]/10 text-[#A34B3D]'
+              : 'border-[#D7C7B5] bg-[#F1EDE5] text-[#24221F]'
+          }`}
+        >
           <Icon className="h-4 w-4" />
         </div>
       </div>
