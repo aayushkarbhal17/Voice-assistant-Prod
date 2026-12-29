@@ -5,6 +5,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 BACKEND_DIR = Path(__file__).resolve().parents[2]
 ROOT_DIR = BACKEND_DIR.parent
 
+DEFAULT_GEMINI_LIVE_MODEL = "gemini-2.5-flash-native-audio-preview-12-2025"
+
 
 class Settings(BaseSettings):
     """Central application settings loaded from environment variables."""
@@ -19,11 +21,15 @@ class Settings(BaseSettings):
 
     database_url: str = f"sqlite:///{(BACKEND_DIR / 'aria.db').as_posix()}"
 
-    # Voice provider credentials stay strictly in backend environment
-    voice_provider: str = "unconfigured"
+    # Gemini Live / Voice provider credentials stay strictly in backend environment
+    gemini_api_key: str = ""
+    voice_provider: str = "gemini_live"
     voice_api_key: str = ""
-    voice_model: str = ""
-    voice_ws_url: str = ""
+    voice_model: str = DEFAULT_GEMINI_LIVE_MODEL
+    gemini_api_version: str = "v1beta"
+
+    silence_checkin_seconds: int = 15
+    silence_end_seconds: int = 30
 
     model_config = SettingsConfigDict(
         env_file=[str(ROOT_DIR / ".env"), str(BACKEND_DIR / ".env")],
@@ -41,6 +47,14 @@ class Settings(BaseSettings):
             rel_path = self.database_url.removeprefix("sqlite:///./")
             return f"sqlite:///{(BACKEND_DIR / rel_path).as_posix()}"
         return self.database_url
+
+    @property
+    def resolved_gemini_api_key(self) -> str:
+        return (self.gemini_api_key or self.voice_api_key or "").strip()
+
+    @property
+    def resolved_voice_model(self) -> str:
+        return (self.voice_model or DEFAULT_GEMINI_LIVE_MODEL).strip()
 
 
 settings = Settings()

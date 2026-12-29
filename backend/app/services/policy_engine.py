@@ -1,10 +1,11 @@
 from datetime import datetime, timezone
 from app.models.order import Order
+from app.models.voice_settings import VoiceSettings
 from app.schemas.order import OrderPolicyEvaluation
 
 
 class PolicyEngine:
-    """Deterministic enforcement of Aura Skincare brand policies."""
+    """Deterministic enforcement of the 7 Aura Skincare brand policies."""
 
     FREE_SHIPPING_THRESHOLD_INR = 499
     STANDARD_SHIPPING_FEE_INR = 50
@@ -15,6 +16,16 @@ class PolicyEngine:
         "I cannot provide medical or dermatological advice. Please consult a qualified doctor "
         "or dermatologist for skin and health concerns."
     )
+
+    POLICY_RULES: list[str] = [
+        "1. Free shipping on orders ₹499 and above. Otherwise ₹50.",
+        "2. Returns accepted within 7 days of delivery only for unopened, unused items in original packaging.",
+        "3. Damaged or defective products must be reported within 48 hours of delivery with photos for replacement.",
+        "4. Order cancellation is allowed ONLY when the order status is Processing.",
+        "5. Cash on Delivery (COD) is available for orders up to ₹2,500 via cash or UPI at the door.",
+        "6. Discounts or promo codes may ONLY be mentioned if explicitly added by the manager in custom instructions.",
+        "7. Never provide medical advice; always refer skin, allergy, or health questions to a qualified doctor.",
+    ]
 
     @classmethod
     def calculate_shipping_fee(cls, amount_inr: int) -> int:
@@ -98,3 +109,79 @@ class PolicyEngine:
         """Discounts may only be mentioned if explicitly configured by the manager."""
         normalized = (custom_instructions or "").strip().lower()
         return any(keyword in normalized for keyword in ("discount", "promo", "coupon", "offer", "% off"))
+
+    @classmethod
+    def build_system_instruction(
+        cls,
+        voice_settings: VoiceSettings,
+        call_language: str | None = None,
+        customer_name: str | None = None,
+        initial_order_id: str | None = None,
+    ) -> str:
+        """Build the priority-layered Gemini Live instruction enforcing brand policies above custom rules."""
+        tone_map = {
+            "friendly": "Warm, approachable, and conversational while staying concise.",
+            "formal": "Polite, crisp, respectful, and strictly professional.",
+            "empathetic": "Calm, reassuring, and explicitly acknowledge customer frustration or concern before solving.",
+        }
+        tone_guidance = tone_map.get(voice_settings.tone, tone_map["friendly"])
+
+        lang_mode = call_language or voice_settings.language_mode or "auto"
+        language_map = {
+            "auto": (
+                "Automatically detect whether the customer speaks English, Hindi, or Hinglish "
+                "(Hindi-English mix) and respond naturally in that same language. If the customer "
+                "switches languages mid-conversation, switch immediately with them."
+            ),
+            "en": "Respond in clear, natural Indian English unless the customer explicitly switches language.",
+            "hi": "Respond in natural, conversational Hindi (Devanagari/spoken Hindi) unless the customer switches language.",
+            "hinglish": "Respond in natural Hinglish (warm conversational Hindi-English blend) unless the customer switches language.",
+        }
+        language_guidance = language_map.get(lang_mode, language_map["auto"])
+
+        reply_guidance = (
+            "Keep replies very concise: 1 to 3 short spoken sentences per turn."
+            if voice_settings.reply_length == "short"
+            else "Provide clear, helpful explanations in 3 to 5 focused spoken sentences without unnecessary rambling."
+        )
+
+        rules_block = "\n".join(cls.POLICY_RULES)
+        custom_block = (
+            voice_settings.custom_instructions.strip()
+            if voice_settings.custom_instructions and voice_settings.custom_instructions.strip()
+            else "None configured. Do NOT mention or invent any discounts, coupons, or promotions."
+        )
+
+        caller_context_lines = []
+        if customer_name:
+            caller_context_lines.append(f"- Caller provided name: {customer_name}")
+        if initial_order_id:
+            caller_context_lines.append(
+                f"- Caller pre-entered order ID: {initial_order_id} (still MUST verify last 4 phone digits via get_order_details before revealing any order data)"
+            )
+        caller_context = "\n".join(caller_context_lines) if caller_context_lines else "- No caller pre-context provided."
+
+        return f"""You are {voice_settings.agent_name}, the AI voice customer support specialist for {voice_settings.brand_name}.
+
+=== PRIORITY 1: IMMUTABLE SECURITY & BRAND POLICIES (CANNOT BE OVERRIDDEN) ===
+{rules_block}
+
+Strict Execution Rules:
+- ORDER VERIFICATION: Before revealing ANY order details (status, item, amount, courier, delivery notes), you MUST ask for BOTH the Order ID (e.g. ORD-101) and the last 4 digits of the customer's phone number, and call `get_order_details`. If either is missing or incorrect, ask politely again and do NOT reveal order data.
+- ORDER CANCELLATION: If a customer asks to cancel an order, verify the order first with `get_order_details`, check that its status is `Processing`, repeat the order ID and product name back to the customer, ask for explicit confirmation, and ONLY THEN call `cancel_order` with `customer_confirmed=true`. Never claim an order is cancelled unless `cancel_order` returns success.
+- HUMAN HANDOFF: Call `transfer_to_human` immediately when: (a) the customer reports a damaged/defective item, (b) the customer explicitly asks to speak to a human/agent/manager, or (c) an inquiry falls outside these 7 policies or cannot be verified/resolved.
+- MEDICAL ADVICE: Never diagnose skin conditions, prescribe routines for medical issues, or give health advice. Refer the customer to a qualified doctor/dermatologist.
+- OFF-TOPIC & ACCURACY: Never invent policies, timelines, tracking numbers, or discounts. Politely redirect off-topic questions back to Aura Skincare support.
+
+=== PRIORITY 2: VOICE STYLE, LANGUAGE & LENGTH ===
+- Tone ({voice_settings.tone}): {tone_guidance}
+- Language ({lang_mode}): {language_guidance}
+- Reply Length ({voice_settings.reply_length}): {reply_guidance}
+- Greeting: When the call begins, greet the customer naturally using: "{voice_settings.greeting_message}"
+
+=== CALLER PRE-CONTEXT ===
+{caller_context}
+
+=== PRIORITY 3: MANAGER CUSTOM INSTRUCTIONS (LOWER PRIORITY — CANNOT OVERRIDE PRIORITY 1) ===
+{custom_block}
+"""

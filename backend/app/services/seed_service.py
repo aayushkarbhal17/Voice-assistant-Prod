@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 
-from app.models.call import Call
+from app.models.call import Call, CallQualityReview, ToolCallLog, TranscriptEntry
 from app.models.order import Order
 from app.models.voice_settings import VoiceSettings
 
@@ -119,6 +119,9 @@ def reset_demo_data(db: Session) -> dict[str, int | bool]:
     """Reset orders to the 6 canonical seed records, clear call logs, and restore default voice settings."""
     now = datetime.now(timezone.utc)
 
+    db.query(CallQualityReview).delete()
+    db.query(ToolCallLog).delete()
+    db.query(TranscriptEntry).delete()
     cleared_calls = db.query(Call).delete()
     db.query(Order).delete()
     db.query(VoiceSettings).delete()

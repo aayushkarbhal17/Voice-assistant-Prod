@@ -18,17 +18,19 @@ class VoiceSettings(Base):
     agent_name: Mapped[str] = mapped_column(String(64), nullable=False, default="Aria")
     brand_name: Mapped[str] = mapped_column(String(120), nullable=False, default="Aura Skincare")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
-    default_language: Mapped[str] = mapped_column(String(24), nullable=False, default="en-IN")
+    default_language: Mapped[str] = mapped_column(String(24), nullable=False, default="auto")
+    language_mode: Mapped[str] = mapped_column(String(24), nullable=False, default="auto")
     supported_languages: Mapped[list[str]] = mapped_column(
-        JSON, nullable=False, default=lambda: ["en-IN", "hi-IN", "ta-IN", "bn-IN"]
+        JSON, nullable=False, default=lambda: ["auto", "en", "hi", "hinglish"]
     )
-    voice_name: Mapped[str] = mapped_column(String(64), nullable=False, default="Aria-Warm")
+    voice_name: Mapped[str] = mapped_column(String(64), nullable=False, default="Aoede")
     speaking_rate: Mapped[float] = mapped_column(Float, nullable=False, default=1.0)
-    tone: Mapped[str] = mapped_column(String(48), nullable=False, default="warm_professional")
+    tone: Mapped[str] = mapped_column(String(48), nullable=False, default="friendly")
+    reply_length: Mapped[str] = mapped_column(String(24), nullable=False, default="short")
     greeting_message: Mapped[str] = mapped_column(
         Text,
         nullable=False,
-        default="Hello, welcome to Aura Skincare support. I am Aria. How may I assist you today?",
+        default="Hello, welcome to Aura Skincare. I am Aria—how may I assist you with your order today?",
     )
     custom_instructions: Mapped[str] = mapped_column(Text, nullable=False, default="")
     handoff_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

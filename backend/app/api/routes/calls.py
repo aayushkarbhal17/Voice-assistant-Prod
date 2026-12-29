@@ -21,6 +21,12 @@ def get_dashboard_metrics_endpoint(db: Session = Depends(get_db)) -> DashboardMe
     return call_service.get_dashboard_metrics(db)
 
 
+@router.get("/active", response_model=list[CallOut])
+def list_active_calls_endpoint(db: Session = Depends(get_db)) -> list[CallOut]:
+    calls = call_service.list_active_calls(db)
+    return [CallOut.model_validate(c) for c in calls]
+
+
 @router.get("", response_model=list[CallOut])
 def list_calls_endpoint(
     limit: int = Query(default=50, ge=1, le=200),

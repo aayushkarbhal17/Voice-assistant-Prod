@@ -2,7 +2,72 @@ from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from app.models.voice_settings import VoiceSettings
-from app.schemas.voice_settings import VoiceSettingsUpdate
+from app.schemas.voice_settings import VoiceCatalogItem, VoiceSettingsUpdate
+
+LEGACY_TONE_MAP = {
+    "warm_professional": "friendly",
+    "concise_efficient": "formal",
+    "empathetic_support": "empathetic",
+}
+
+LEGACY_VOICE_MAP = {
+    "Aria-Warm": "Aoede",
+    "Aria-Crisp": "Puck",
+    "Aria-Calm": "Kore",
+}
+
+LEGACY_LANG_MAP = {
+    "en-IN": "en",
+    "hi-IN": "hi",
+}
+
+VOICE_CATALOG: list[VoiceCatalogItem] = [
+    VoiceCatalogItem(
+        id="Aoede",
+        label="Aoede — Warm & Natural",
+        description="Balanced, expressive conversational voice suited to skincare care guidance.",
+    ),
+    VoiceCatalogItem(
+        id="Kore",
+        label="Kore — Calm & Composed",
+        description="Steady, reassuring voice ideal for order resolution and empathetic support.",
+    ),
+    VoiceCatalogItem(
+        id="Puck",
+        label="Puck — Crisp & Energetic",
+        description="Clear, brisk cadence suited for quick status lookups.",
+    ),
+    VoiceCatalogItem(
+        id="Charon",
+        label="Charon — Grounded & Formal",
+        description="Measured, authoritative tone for formal concierge interactions.",
+    ),
+]
+
+
+def _normalize_legacy_settings(config: VoiceSettings) -> bool:
+    changed = False
+    if config.tone in LEGACY_TONE_MAP:
+        config.tone = LEGACY_TONE_MAP[config.tone]
+        changed = True
+    if config.voice_name in LEGACY_VOICE_MAP:
+        config.voice_name = LEGACY_VOICE_MAP[config.voice_name]
+        changed = True
+    if config.language_mode in LEGACY_LANG_MAP:
+        config.language_mode = LEGACY_LANG_MAP[config.language_mode]
+        changed = True
+    if config.speaking_rate > 1.3:
+        config.speaking_rate = 1.3
+        changed = True
+    elif config.speaking_rate < 0.7:
+        config.speaking_rate = 0.7
+        changed = True
+    if config.supported_languages == ["en-IN", "hi-IN", "ta-IN", "bn-IN"]:
+        config.supported_languages = ["auto", "en", "hi", "hinglish"]
+        config.default_language = "auto"
+        config.language_mode = "auto"
+        changed = True
+    return changed
 
 
 def get_voice_settings(db: Session) -> VoiceSettings:
@@ -10,6 +75,9 @@ def get_voice_settings(db: Session) -> VoiceSettings:
     if config is None:
         config = VoiceSettings(id=1)
         db.add(config)
+        db.commit()
+        db.refresh(config)
+    elif _normalize_legacy_settings(config):
         db.commit()
         db.refresh(config)
     return config
@@ -28,9 +96,43 @@ def update_voice_settings(db: Session, payload: VoiceSettingsUpdate) -> VoiceSet
         else:
             setattr(config, field, value)
 
+    if "language_mode" in update_data and update_data["language_mode"] is not None:
+        config.default_language = update_data["language_mode"]
+    elif "default_language" in update_data and update_data["default_language"] is not None:
+        mapped = LEGACY_LANG_MAP.get(config.default_language, config.default_language)
+        if mapped in ("auto", "en", "hi", "hinglish"):
+            config.language_mode = mapped
+
     if config.default_language not in config.supported_languages:
         config.supported_languages = [config.default_language, *config.supported_languages]
 
+    config.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(config)
+    return config
+
+
+DEFAULT_GREETING_MESSAGE = (
+    "Hello, welcome to Aura Skincare. I am Aria—how may I assist you with your order today?"
+)
+
+
+def reset_voice_settings(db: Session) -> VoiceSettings:
+    config = get_voice_settings(db)
+    config.agent_name = "Aria"
+    config.brand_name = "Aura Skincare"
+    config.is_active = True
+    config.default_language = "auto"
+    config.language_mode = "auto"
+    config.supported_languages = ["auto", "en", "hi", "hinglish"]
+    config.voice_name = "Aoede"
+    config.speaking_rate = 1.0
+    config.tone = "friendly"
+    config.reply_length = "short"
+    config.greeting_message = DEFAULT_GREETING_MESSAGE
+    config.custom_instructions = ""
+    config.handoff_enabled = True
+    config.max_call_duration_seconds = 600
     config.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(config)
