@@ -12,6 +12,7 @@ import {
   AlertTriangle,
   ArrowUpRight,
   Send,
+  Activity,
 } from 'lucide-react';
 import { api, WS_BASE } from '../api/client';
 import { describeMicrophoneError, VoiceAudioEngine } from '../audio/voiceAudioEngine';
@@ -42,6 +43,12 @@ type AriaConvState =
   | 'interrupted'
   | 'ended';
 
+interface DiagnosticEventItem {
+  event: string;
+  detail: string;
+  timestamp: string;
+}
+
 export function CustomerCallPage() {
   const [voiceSettings, setVoiceSettings] = useState<VoiceSettings | null>(null);
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -64,10 +71,18 @@ export function CustomerCallPage() {
   const [isBusy, setIsBusy] = useState(false);
   const [waveLevels, setWaveLevels] = useState<number[]>(Array.from({ length: 36 }, () => 0.08));
 
+  // Diagnostic telemetry (Step 4)
+  const [geminiConnStatus, setGeminiConnStatus] = useState<string>('disconnected');
+  const [micTrackState, setMicTrackState] = useState<string>('none');
+  const [workletState, setWorkletState] = useState<string>('idle');
+  const [pcmChunksSent, setPcmChunksSent] = useState<number>(0);
+  const [geminiEvents, setGeminiEvents] = useState<DiagnosticEventItem[]>([]);
+
   const wsRef = useRef<WebSocket | null>(null);
   const audioEngineRef = useRef<VoiceAudioEngine | null>(null);
   const ariaStateRef = useRef<AriaConvState>('idle');
   const transcriptEndRef = useRef<HTMLDivElement | null>(null);
+  const pcmCountRef = useRef<number>(0);
 
   useEffect(() => {
     ariaStateRef.current = ariaState;
@@ -100,7 +115,15 @@ export function CustomerCallPage() {
 
   useEffect(() => {
     if (!activeCall || activeCall.ended_at) return;
-    const timer = window.setInterval(() => setElapsedSeconds((prev) => prev + 1), 1000);
+    const timer = window.setInterval(() => {
+      setElapsedSeconds((prev) => prev + 1);
+      if (audioEngineRef.current) {
+        const diag = audioEngineRef.current.getDiagnostics();
+        setMicTrackState(diag.micTrackState);
+        setWorkletState(diag.workletState);
+      }
+      setPcmChunksSent(pcmCountRef.current);
+    }, 1000);
     return () => window.clearInterval(timer);
   }, [activeCall]);
 
@@ -132,12 +155,23 @@ export function CustomerCallPage() {
     return `${mins}:${secs}`;
   };
 
+  const pushDiagEvent = (event: string, detail = '') => {
+    setGeminiEvents((prev) => [
+      { event, detail, timestamp: new Date().toLocaleTimeString() },
+      ...prev.slice(0, 14),
+    ]);
+  };
+
   const handleStartCall = async () => {
     setError(null);
     setMicError(null);
     setHandoffInfo(null);
     setLatestLatencyMs(null);
     setDetectedLanguage(null);
+    setGeminiEvents([]);
+    pcmCountRef.current = 0;
+    setPcmChunksSent(0);
+    setGeminiConnStatus('connecting');
     setIsBusy(true);
     setAriaState('connecting');
     setWsStatus('connecting');
@@ -147,16 +181,24 @@ export function CustomerCallPage() {
       engine.setPlaybackRate(voiceSettings?.speaking_rate ?? 1.0);
       audioEngineRef.current = engine;
 
-      // Capture microphone first so permission errors are reported clearly before opening call
       try {
         await engine.startCapture((pcm16Buffer) => {
           if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
             wsRef.current.send(pcm16Buffer);
+            pcmCountRef.current += 1;
+            if (pcmCountRef.current === 1) {
+              setPcmChunksSent(1);
+            }
           }
         });
         setMicStatus('active');
+        const diag = engine.getDiagnostics();
+        setMicTrackState(diag.micTrackState);
+        setWorkletState(diag.workletState);
       } catch (micErr: unknown) {
         setMicStatus('error');
+        setWorkletState('error');
+        setGeminiConnStatus('disconnected');
         setMicError(describeMicrophoneError(micErr));
         await engine.stop();
         audioEngineRef.current = null;
@@ -181,11 +223,17 @@ export function CustomerCallPage() {
 
       ws.onopen = () => {
         setWsStatus('connected');
+        pushDiagEvent('ws_open', `Connected to /ws/calls/${created.id}`);
       };
 
-      ws.onclose = () => {
+      ws.onclose = (ev) => {
         setWsStatus('disconnected');
-        void audioEngineRef.current?.stop();
+        setGeminiConnStatus('closed');
+        pushDiagEvent('ws_closed', `code=${ev.code} reason=${ev.reason || 'normal'}`);
+        void audioEngineRef.current?.stop().then(() => {
+          setMicTrackState('ended');
+          setWorkletState('stopped');
+        });
         audioEngineRef.current = null;
         setMicStatus('idle');
         setAriaState((prev) => (prev === 'idle' ? 'idle' : 'ended'));
@@ -193,6 +241,7 @@ export function CustomerCallPage() {
 
       ws.onerror = () => {
         setError('WebSocket connection encountered an interruption.');
+        pushDiagEvent('ws_error', 'Transport error');
       };
 
       ws.onmessage = (event) => {
@@ -209,16 +258,21 @@ export function CustomerCallPage() {
             speaking_rate?: number;
             details?: HandoffDetails;
             detail?: string;
-            reason?: string;
-            tool_name?: string;
-            status?: string;
+            event?: string;
+            model?: string;
           };
 
           if (msg.type === 'session_ready') {
+            setGeminiConnStatus(`connected (${msg.model ?? 'gemini_live'})`);
             if (typeof msg.speaking_rate === 'number') {
               audioEngineRef.current?.setPlaybackRate(msg.speaking_rate);
             }
             setAriaState('listening');
+          } else if (msg.type === 'gemini_event' && msg.event) {
+            pushDiagEvent(msg.event, msg.detail ?? '');
+            if (msg.event === 'session_closed' || msg.event === 'provider_exception') {
+              setGeminiConnStatus(msg.event);
+            }
           } else if (msg.type === 'aria_state' && msg.state) {
             setAriaState(msg.state);
           } else if (msg.type === 'barge_in') {
@@ -241,6 +295,7 @@ export function CustomerCallPage() {
             ws.close();
           } else if (msg.type === 'error' && msg.detail) {
             setError(msg.detail);
+            setGeminiConnStatus('error');
           }
         } catch {
           // Ignore malformed JSON frames
@@ -253,6 +308,7 @@ export function CustomerCallPage() {
       setMicStatus('idle');
       setAriaState('idle');
       setWsStatus('disconnected');
+      setGeminiConnStatus('error');
     } finally {
       setIsBusy(false);
     }
@@ -270,7 +326,10 @@ export function CustomerCallPage() {
       await audioEngineRef.current?.stop();
       audioEngineRef.current = null;
       setMicStatus('idle');
+      setMicTrackState('stopped');
+      setWorkletState('stopped');
       setWsStatus('disconnected');
+      setGeminiConnStatus('disconnected');
 
       const outcome = handoffInfo
         ? 'handoff_required'
@@ -525,9 +584,9 @@ export function CustomerCallPage() {
             </div>
           </section>
 
-          {/* Right Column: Live Transcript & Policy Summary */}
-          <aside className="lg:col-span-5 flex flex-col gap-6">
-            <div className="border border-[#D7C7B5] bg-[#FFFFFF] p-6 flex flex-col h-[460px]">
+          {/* Right Column: Live Transcript, Diagnostics & Policy Summary */}
+          <aside className="lg:col-span-5 flex flex-col gap-5">
+            <div className="border border-[#D7C7B5] bg-[#FFFFFF] p-6 flex flex-col h-[390px]">
               <div className="flex items-center justify-between border-b border-[#D7C7B5] pb-3">
                 <h2 className="font-serif text-xl font-semibold text-[#24221F]">
                   Live Transcript
@@ -597,17 +656,53 @@ export function CustomerCallPage() {
               )}
             </div>
 
+            {/* Step 4 Live Diagnostic Panel */}
             <div className="border border-[#D7C7B5] bg-[#FFFFFF] p-5">
-              <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#9A9A8A]">
-                Aura Skincare Policies
-              </p>
-              <ul className="mt-3 space-y-1.5 text-xs text-[#24221F]/85">
-                <li>• Free shipping on orders ₹499+; ₹50 otherwise.</li>
-                <li>• Unopened returns within 7 days of delivery.</li>
-                <li>• Damaged items: report within 48 hours with photos.</li>
-                <li>• Cancellation permitted only in Processing status.</li>
-                <li>• Cash or UPI on Delivery up to ₹2,500.</li>
-              </ul>
+              <div className="flex items-center justify-between border-b border-[#D7C7B5] pb-2.5">
+                <div className="flex items-center gap-2">
+                  <Activity className="h-3.5 w-3.5 text-[#A34B3D]" />
+                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#24221F]">
+                    Session Diagnostics (Silence Auto-End Disabled)
+                  </p>
+                </div>
+              </div>
+
+              <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 font-mono text-[11px]">
+                <div>
+                  <dt className="text-[#9A9A8A]">Gemini</dt>
+                  <dd className="text-[#24221F] truncate">{geminiConnStatus}</dd>
+                </div>
+                <div>
+                  <dt className="text-[#9A9A8A]">State</dt>
+                  <dd className="text-[#24221F]">{ariaState}</dd>
+                </div>
+                <div>
+                  <dt className="text-[#9A9A8A]">Mic Track</dt>
+                  <dd className="text-[#24221F] truncate">{micTrackState}</dd>
+                </div>
+                <div>
+                  <dt className="text-[#9A9A8A]">AudioWorklet</dt>
+                  <dd className="text-[#24221F]">{workletState}</dd>
+                </div>
+                <div className="col-span-2 flex justify-between border-t border-[#D7C7B5]/60 pt-2">
+                  <dt className="text-[#9A9A8A]">PCM Chunks Sent</dt>
+                  <dd className="font-semibold text-[#A34B3D]">{pcmChunksSent}</dd>
+                </div>
+              </dl>
+
+              {geminiEvents.length > 0 && (
+                <div className="mt-3 max-h-28 space-y-1 overflow-y-auto border-t border-[#D7C7B5]/60 pt-2 font-mono text-[10px]">
+                  {geminiEvents.map((ev, idx) => (
+                    <div key={idx} className="flex justify-between gap-2 text-[#24221F]/80">
+                      <span className="truncate">
+                        <strong className="text-[#A34B3D]">{ev.event}</strong>{' '}
+                        {ev.detail ? `• ${ev.detail}` : ''}
+                      </span>
+                      <span className="shrink-0 text-[#9A9A8A]">{ev.timestamp}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </aside>
         </div>

@@ -19,6 +19,9 @@ from app.services.voice_provider import GeminiLiveVoiceProvider, get_voice_provi
 
 logger = logging.getLogger("aria.live_session")
 
+# STEP 4 Diagnostic Mode: keep call connected until the customer clicks End Call.
+DISABLE_SILENCE_AUTO_END = True
+
 
 class ActiveSessionRegistry:
     """Tracks live WebSocket bridges so manager updates push immediately to active calls."""
@@ -60,6 +63,9 @@ class LiveCallBridge:
         self._awaiting_first_audio_chunk = False
         self._latency_samples_ms: list[float] = []
         self._silence_checkin_sent = False
+        self._pcm_chunks_received = 0
+        self._greeting_completed = False
+        self._turn_audio_started = False
 
         self._pending_input_text: list[str] = []
         self._pending_output_text: list[str] = []
@@ -85,6 +91,17 @@ class LiveCallBridge:
                 await self.websocket.send_bytes(data)
         except Exception:
             self.closed = True
+
+    async def _emit_diag(self, event: str, detail: str = "") -> None:
+        logger.info("[call=%s] GEMINI_EVENT %s %s", self.call_id, event, detail)
+        await self.send_json_safe(
+            {
+                "type": "gemini_event",
+                "event": event,
+                "detail": detail,
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }
+        )
 
     def _record_transcript(
         self,
@@ -179,6 +196,7 @@ class LiveCallBridge:
 
     async def run(self) -> None:
         await self.websocket.accept()
+        logger.info("[call=%s] Browser WebSocket accepted", self.call_id)
         provider = get_voice_provider()
         provider_status = provider.get_status()
 
@@ -257,6 +275,8 @@ class LiveCallBridge:
         try:
             async with client.aio.live.connect(model=provider_status.model, config=config) as live_session:
                 self.session = live_session
+                await self._emit_diag("session_connected", f"model={provider_status.model}")
+
                 with SessionLocal() as db:
                     call = db.query(Call).filter(Call.id == self.call_id).first()
                     if call:
@@ -273,6 +293,7 @@ class LiveCallBridge:
                         "language_mode": voice_settings.language_mode,
                         "reply_length": voice_settings.reply_length,
                         "model": provider_status.model,
+                        "diagnostic_silence_disabled": DISABLE_SILENCE_AUTO_END,
                     }
                 )
                 await self.send_json_safe({"type": "aria_state", "state": "listening"})
@@ -283,29 +304,39 @@ class LiveCallBridge:
                         role="user",
                         parts=[
                             types.Part(
-                                text="The customer has just connected to the call. Greet them warmly now using your greeting."
+                                text="The customer has just connected to the call. Greet them warmly now using your greeting, then wait for their response."
                             )
                         ],
                     ),
                     turn_complete=True,
                 )
+                await self._emit_diag("greeting_prompt_sent", "waiting for greeting turn")
 
-                client_task = asyncio.create_task(self._forward_client_to_gemini())
-                gemini_task = asyncio.create_task(self._forward_gemini_to_client())
-                silence_task = asyncio.create_task(self._silence_watchdog())
+                tasks = {
+                    asyncio.create_task(self._forward_client_to_gemini(), name="client_to_gemini"),
+                    asyncio.create_task(self._forward_gemini_to_client(), name="gemini_to_client"),
+                }
+                if not DISABLE_SILENCE_AUTO_END:
+                    tasks.add(asyncio.create_task(self._silence_watchdog(), name="silence_watchdog"))
 
                 done, pending = await asyncio.wait(
-                    {client_task, gemini_task, silence_task},
+                    tasks,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
+                for finished in done:
+                    exc = finished.exception() if not finished.cancelled() else None
+                    logger.info(
+                        "[call=%s] Task %s finished first (exc=%r)",
+                        self.call_id,
+                        finished.get_name(),
+                        exc,
+                    )
                 for task in pending:
                     task.cancel()
-                for task in done:
-                    if not task.cancelled() and task.exception():
-                        logger.error("Live session task error (call=%s): %s", self.call_id, task.exception())
 
         except Exception as exc:
-            logger.exception("Gemini Live session error for call=%s: %s", self.call_id, exc)
+            logger.exception("[call=%s] Gemini Live session exception: %s", self.call_id, exc)
+            await self._emit_diag("provider_exception", str(exc))
             await self.send_json_safe(
                 {
                     "type": "error",
@@ -315,6 +346,7 @@ class LiveCallBridge:
             )
         finally:
             self.closed = True
+            await self._emit_diag("session_closed", "WebSocket/Gemini session finalized")
             session_registry.unregister(self.call_id)
             self._finalize_call_metrics()
 
@@ -347,14 +379,21 @@ class LiveCallBridge:
             while not self.closed:
                 msg = await self.websocket.receive()
                 if msg.get("type") == "websocket.disconnect":
+                    logger.info("[call=%s] Browser WebSocket disconnected", self.call_id)
                     break
 
                 raw_bytes = msg.get("bytes")
                 if raw_bytes:
+                    self._pcm_chunks_received += 1
                     self._last_activity_monotonic = time.monotonic()
                     self._silence_checkin_sent = False
-                    self._last_user_speech_end_monotonic = time.monotonic()
-                    self._awaiting_first_audio_chunk = True
+                    if self._pcm_chunks_received == 1 or self._pcm_chunks_received % 50 == 0:
+                        logger.info(
+                            "[call=%s] Forwarded %d PCM chunks (%d bytes latest) to Gemini",
+                            self.call_id,
+                            self._pcm_chunks_received,
+                            len(raw_bytes),
+                        )
                     await self.session.send_realtime_input(
                         audio=types.Blob(data=raw_bytes, mime_type="audio/pcm;rate=16000")
                     )
@@ -386,126 +425,162 @@ class LiveCallBridge:
                             cfg = settings_service.get_voice_settings(db)
                         await self.apply_live_settings(cfg)
                     elif msg_type == "end_call":
+                        logger.info("[call=%s] Customer manually ended call", self.call_id)
                         break
         except WebSocketDisconnect:
+            logger.info("[call=%s] WebSocketDisconnect caught in client_to_gemini", self.call_id)
             return
 
     async def _forward_gemini_to_client(self) -> None:
-        async for message in self.session.receive():
-            if self.closed:
-                break
+        # IMPORTANT: google-genai's session.receive() yields messages for ONE model turn
+        # and breaks when turn_complete=True. Keep looping across turns until call ends!
+        while not self.closed:
+            received_any = False
+            async for message in self.session.receive():
+                received_any = True
+                if self.closed:
+                    break
 
-            self._last_activity_monotonic = time.monotonic()
+                self._last_activity_monotonic = time.monotonic()
 
-            if message.tool_call_cancellation and message.tool_call_cancellation.ids:
-                for cancelled_id in message.tool_call_cancellation.ids:
-                    self._cancelled_tool_ids.add(cancelled_id)
-                    with SessionLocal() as db:
-                        ToolCallingService.mark_tool_cancelled(db, self.call_id, cancelled_id)
-                    await self.send_json_safe(
-                        {"type": "tool_event", "tool_call_id": cancelled_id, "status": "cancelled"}
-                    )
+                if message.go_away:
+                    logger.warning("[call=%s] Gemini go_away received: %s", self.call_id, message.go_away)
+                    await self._emit_diag("go_away", str(message.go_away))
 
-            if message.tool_call and message.tool_call.function_calls:
-                await self.send_json_safe({"type": "aria_state", "state": "thinking"})
-                function_responses: list[types.FunctionResponse] = []
+                if message.tool_call_cancellation and message.tool_call_cancellation.ids:
+                    for cancelled_id in message.tool_call_cancellation.ids:
+                        self._cancelled_tool_ids.add(cancelled_id)
+                        with SessionLocal() as db:
+                            ToolCallingService.mark_tool_cancelled(db, self.call_id, cancelled_id)
+                        await self._emit_diag("tool_call_cancellation", cancelled_id)
+                        await self.send_json_safe(
+                            {"type": "tool_event", "tool_call_id": cancelled_id, "status": "cancelled"}
+                        )
 
-                for fc in message.tool_call.function_calls:
-                    fc_id = fc.id or f"tool-{int(time.monotonic() * 1000)}"
-                    if fc_id in self._cancelled_tool_ids:
-                        continue
+                if message.tool_call and message.tool_call.function_calls:
+                    await self.send_json_safe({"type": "aria_state", "state": "thinking"})
+                    function_responses: list[types.FunctionResponse] = []
 
-                    await self.send_json_safe(
-                        {
-                            "type": "tool_event",
-                            "tool_call_id": fc_id,
-                            "tool_name": fc.name,
-                            "status": "started",
-                            "arguments": dict(fc.args or {}),
-                        }
-                    )
+                    for fc in message.tool_call.function_calls:
+                        fc_id = fc.id or f"tool-{int(time.monotonic() * 1000)}"
+                        if fc_id in self._cancelled_tool_ids:
+                            continue
 
+                        await self._emit_diag("tool_call", f"{fc.name}({dict(fc.args or {})})")
+                        await self.send_json_safe(
+                            {
+                                "type": "tool_event",
+                                "tool_call_id": fc_id,
+                                "tool_name": fc.name,
+                                "status": "started",
+                                "arguments": dict(fc.args or {}),
+                            }
+                        )
+
+                        with SessionLocal() as db:
+                            call = db.query(Call).filter(Call.id == self.call_id).first()
+                            if call is None:
+                                break
+                            result = ToolCallingService.execute_tool(
+                                db=db,
+                                call=call,
+                                tool_call_id=fc_id,
+                                tool_name=fc.name or "",
+                                arguments=dict(fc.args or {}),
+                            )
+
+                        if fc_id in self._cancelled_tool_ids:
+                            with SessionLocal() as db:
+                                ToolCallingService.mark_tool_cancelled(db, self.call_id, fc_id)
+                            continue
+
+                        await self.send_json_safe(
+                            {
+                                "type": "tool_event",
+                                "tool_call_id": fc_id,
+                                "tool_name": fc.name,
+                                "status": "completed",
+                                "result": result,
+                            }
+                        )
+
+                        if fc.name == "transfer_to_human" and result.get("handoff"):
+                            await self.send_json_safe({"type": "handoff", "details": result["handoff"]})
+
+                        function_responses.append(
+                            types.FunctionResponse(
+                                name=fc.name,
+                                id=fc_id,
+                                response={"result": result},
+                            )
+                        )
+
+                    if function_responses:
+                        await self.session.send_tool_response(function_responses=function_responses)
+
+                sc = message.server_content
+                if not sc:
+                    continue
+
+                if sc.interrupted:
+                    self._turn_audio_started = False
+                    await self._emit_diag("interrupted", "barge-in detected by Gemini")
                     with SessionLocal() as db:
                         call = db.query(Call).filter(Call.id == self.call_id).first()
-                        if call is None:
-                            break
-                        result = ToolCallingService.execute_tool(
-                            db=db,
-                            call=call,
-                            tool_call_id=fc_id,
-                            tool_name=fc.name or "",
-                            arguments=dict(fc.args or {}),
-                        )
+                        if call:
+                            call.interruption_count += 1
+                            db.commit()
+                    self._flush_pending_output(interrupted=True)
+                    await self.send_json_safe({"type": "barge_in"})
+                    await self.send_json_safe({"type": "aria_state", "state": "interrupted"})
 
-                    if fc_id in self._cancelled_tool_ids:
-                        with SessionLocal() as db:
-                            ToolCallingService.mark_tool_cancelled(db, self.call_id, fc_id)
-                        continue
+                if sc.input_transcription and sc.input_transcription.text:
+                    self._pending_input_text.append(sc.input_transcription.text)
+                    self._last_user_speech_end_monotonic = time.monotonic()
+                    self._awaiting_first_audio_chunk = True
+                    if sc.input_transcription.language_code:
+                        self._detected_language = sc.input_transcription.language_code
+                    if sc.input_transcription.finished:
+                        self._flush_pending_input()
 
-                    await self.send_json_safe(
-                        {
-                            "type": "tool_event",
-                            "tool_call_id": fc_id,
-                            "tool_name": fc.name,
-                            "status": "completed",
-                            "result": result,
-                        }
-                    )
+                if sc.output_transcription and sc.output_transcription.text:
+                    self._pending_output_text.append(sc.output_transcription.text)
 
-                    if fc.name == "transfer_to_human" and result.get("handoff"):
-                        await self.send_json_safe({"type": "handoff", "details": result["handoff"]})
+                if sc.model_turn:
+                    chunk_bytes = 0
+                    for part in sc.model_turn.parts:
+                        if part.inline_data and part.inline_data.data:
+                            chunk_bytes += len(part.inline_data.data)
+                            if (
+                                self._awaiting_first_audio_chunk
+                                and self._last_user_speech_end_monotonic is not None
+                            ):
+                                latency_ms = round(
+                                    (time.monotonic() - self._last_user_speech_end_monotonic) * 1000.0, 1
+                                )
+                                self._latency_samples_ms.append(latency_ms)
+                                self._current_turn_latency_ms = latency_ms
+                                self._awaiting_first_audio_chunk = False
+                                await self.send_json_safe({"type": "latency", "latency_ms": latency_ms})
+                            await self.send_json_safe({"type": "aria_state", "state": "speaking"})
+                            await self.send_bytes_safe(part.inline_data.data)
+                    if chunk_bytes > 0 and not self._turn_audio_started:
+                        self._turn_audio_started = True
+                        await self._emit_diag("model_turn", f"audio stream started ({chunk_bytes} bytes)")
 
-                    function_responses.append(
-                        types.FunctionResponse(
-                            name=fc.name,
-                            id=fc_id,
-                            response={"result": result},
-                        )
-                    )
-
-                if function_responses:
-                    await self.session.send_tool_response(function_responses=function_responses)
-
-            sc = message.server_content
-            if not sc:
-                continue
-
-            if sc.interrupted:
-                with SessionLocal() as db:
-                    call = db.query(Call).filter(Call.id == self.call_id).first()
-                    if call:
-                        call.interruption_count += 1
-                        db.commit()
-                self._flush_pending_output(interrupted=True)
-                await self.send_json_safe({"type": "barge_in"})
-                await self.send_json_safe({"type": "aria_state", "state": "interrupted"})
-
-            if sc.input_transcription and sc.input_transcription.text:
-                self._pending_input_text.append(sc.input_transcription.text)
-                if sc.input_transcription.language_code:
-                    self._detected_language = sc.input_transcription.language_code
-                if sc.input_transcription.finished:
+                if sc.turn_complete:
+                    turn_label = "greeting_turn_complete" if not self._greeting_completed else "turn_complete"
+                    self._greeting_completed = True
+                    self._turn_audio_started = False
+                    await self._emit_diag(turn_label, "returning to listening state")
                     self._flush_pending_input()
+                    self._flush_pending_output(interrupted=False)
+                    await self.send_json_safe({"type": "aria_state", "state": "listening"})
 
-            if sc.output_transcription and sc.output_transcription.text:
-                self._pending_output_text.append(sc.output_transcription.text)
-
-            if sc.model_turn:
-                for part in sc.model_turn.parts:
-                    if part.inline_data and part.inline_data.data:
-                        if self._awaiting_first_audio_chunk and self._last_user_speech_end_monotonic is not None:
-                            latency_ms = round((time.monotonic() - self._last_user_speech_end_monotonic) * 1000.0, 1)
-                            self._latency_samples_ms.append(latency_ms)
-                            self._current_turn_latency_ms = latency_ms
-                            self._awaiting_first_audio_chunk = False
-                            await self.send_json_safe({"type": "latency", "latency_ms": latency_ms})
-                        await self.send_json_safe({"type": "aria_state", "state": "speaking"})
-                        await self.send_bytes_safe(part.inline_data.data)
-
-            if sc.turn_complete:
-                self._flush_pending_input()
-                self._flush_pending_output(interrupted=False)
-                await self.send_json_safe({"type": "aria_state", "state": "listening"})
+            if not received_any:
+                logger.warning("[call=%s] session.receive() yielded zero messages; ending receive loop", self.call_id)
+                await self._emit_diag("session_stream_ended", "Gemini receive iterator closed")
+                break
 
     def _flush_pending_input(self) -> None:
         text = "".join(self._pending_input_text).strip()
@@ -598,7 +673,11 @@ class LiveCallBridge:
                 call.max_response_latency_ms = round(max(self._latency_samples_ms), 1)
             if call.ended_at is None:
                 now = datetime.now(timezone.utc)
-                started = call.started_at.replace(tzinfo=timezone.utc) if call.started_at.tzinfo is None else call.started_at
+                started = (
+                    call.started_at.replace(tzinfo=timezone.utc)
+                    if call.started_at.tzinfo is None
+                    else call.started_at
+                )
                 call.ended_at = now
                 call.duration_seconds = max(0, int((now - started).total_seconds()))
                 if call.status == "active":

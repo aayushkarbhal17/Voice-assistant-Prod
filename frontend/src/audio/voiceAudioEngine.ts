@@ -1,5 +1,5 @@
 /**
- * Real-time browser microphone capture (16 kHz 16-bit PCM mono) and
+ * Real-time browser microphone capture (16 kHz 16-bit PCM mono, ~100ms chunks) and
  * playback engine (24 kHz 16-bit PCM mono with live playbackRate & instant barge-in).
  */
 
@@ -7,8 +7,10 @@ const WORKLET_CODE = `
 class Pcm16CaptureProcessor extends AudioWorkletProcessor {
   constructor() {
     super();
-    this._buffer = [];
     this._targetRate = 16000;
+    this._chunkSamples = 1600; // 100ms at 16 kHz
+    this._accum = new Int16Array(this._chunkSamples);
+    this._offset = 0;
   }
 
   process(inputs) {
@@ -17,15 +19,18 @@ class Pcm16CaptureProcessor extends AudioWorkletProcessor {
     const channelData = input[0];
     const ratio = sampleRate / this._targetRate;
     const outputLength = Math.floor(channelData.length / ratio);
-    const pcm16 = new Int16Array(outputLength);
 
     for (let i = 0; i < outputLength; i++) {
       const idx = Math.min(channelData.length - 1, Math.floor(i * ratio));
       const clamped = Math.max(-1, Math.min(1, channelData[idx]));
-      pcm16[i] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
-    }
+      this._accum[this._offset++] = clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff;
 
-    this.port.postMessage(pcm16.buffer, [pcm16.buffer]);
+      if (this._offset >= this._chunkSamples) {
+        const out = this._accum.slice(0, this._chunkSamples);
+        this.port.postMessage(out.buffer, [out.buffer]);
+        this._offset = 0;
+      }
+    }
     return true;
   }
 }
@@ -63,9 +68,26 @@ export class VoiceAudioEngine {
   private activeSources: Set<AudioBufferSourceNode> = new Set();
   private nextPlaybackTime = 0;
   private playbackRate = 1.0;
+  private workletState: 'idle' | 'running' | 'stopped' | 'error' = 'idle';
+
+  getDiagnostics(): {
+    micTrackState: string;
+    workletState: string;
+    playbackContextState: string;
+    activeOutputBuffers: number;
+  } {
+    const track = this.micStream?.getAudioTracks()[0];
+    return {
+      micTrackState: track ? `${track.readyState} (enabled=${track.enabled})` : 'none',
+      workletState: this.workletState,
+      playbackContextState: this.playbackCtx?.state ?? 'closed',
+      activeOutputBuffers: this.activeSources.size,
+    };
+  }
 
   async startCapture(onPcmChunk: (pcm16Buffer: ArrayBuffer) => void): Promise<void> {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      this.workletState = 'error';
       throw new Error('This browser does not support Web Audio microphone capture.');
     }
 
@@ -96,11 +118,14 @@ export class VoiceAudioEngine {
         onPcmChunk(event.data);
       };
       source.connect(this.workletNode);
-      // Connect through a zero-gain sink so AudioWorklet stays active without mic feedback
       const silentGain = this.captureCtx.createGain();
       silentGain.gain.value = 0;
       this.workletNode.connect(silentGain);
       silentGain.connect(this.captureCtx.destination);
+      this.workletState = 'running';
+    } catch (err) {
+      this.workletState = 'error';
+      throw err;
     } finally {
       URL.revokeObjectURL(workletUrl);
     }
@@ -194,6 +219,7 @@ export class VoiceAudioEngine {
 
   async stop(): Promise<void> {
     this.bargeInStop();
+    this.workletState = 'stopped';
     if (this.workletNode) {
       this.workletNode.disconnect();
       this.workletNode = null;
