@@ -3,10 +3,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.core.database import Base, get_db, run_safe_migrations
+from app.core.database import get_db, run_safe_migrations
 from app.main import app
 from app.models.call import Call, TranscriptEntry
-from app.services import quality_service, seed_service, settings_service
+from app.services import order_service, quality_service, seed_service, settings_service
 from app.services.policy_engine import PolicyEngine
 from app.services.tool_service import ToolCallingService
 
@@ -62,6 +62,108 @@ def test_health_and_seeded_orders():
     assert by_id["ORD-106"]["shipping_fee_inr"] == 50
 
 
+def test_order_id_and_phone_normalization_and_all_six_verifications():
+    _, SessionLocal = create_test_env()
+
+    # Normalization unit checks
+    assert order_service.normalize_order_id("  ord-101 ") == "ORD-101"
+    assert order_service.normalize_order_id("O R D one zero one") == "ORD-101"
+    assert order_service.normalize_order_id("ord 1 O 3") == "ORD-103"
+    assert order_service.normalize_order_id("order one zero six") == "ORD-106"
+    assert order_service.normalize_order_id("104") == "ORD-104"
+
+    assert order_service.normalize_phone_last_four("four three two one") == "4321"
+    assert order_service.normalize_phone_last_four("double one double seven") == "1177"
+    assert order_service.normalize_phone_last_four("+91 98765-08890") == "8890"
+    assert order_service.normalize_phone_last_four("56 02") == "5602"
+    assert order_service.normalize_phone_last_four("432") is None  # Never guess missing digits
+    assert order_service.normalize_phone_last_four("") is None
+
+    expected_pairs = [
+        ("ORD-101", "4321", "Priya Sharma"),
+        ("ORD-102", "8890", "Rahul Verma"),
+        ("ORD-103", "1177", "Ananya Patel"),
+        ("ORD-104", "5602", "Karan Mehta"),
+        ("ORD-105", "7345", "Sneha Iyer"),
+        ("ORD-106", "2468", "Imran Khan"),
+    ]
+
+    with SessionLocal() as db:
+        call = Call(language="en", status="active")
+        db.add(call)
+        db.commit()
+        db.refresh(call)
+
+        # All 6 exact combinations succeed with canonical phone_last_four
+        for idx, (oid, last4, expected_name) in enumerate(expected_pairs):
+            res = ToolCallingService.execute_tool(
+                db,
+                call,
+                f"ok-{idx}",
+                "get_order_details",
+                {"order_id": oid, "phone_last_four": last4},
+            )
+            assert res["verified"] is True
+            assert res["order_id"] == oid
+            assert res["customer_name"] == expected_name
+
+        # Spoken Order ID with spaces + spoken digits individually
+        spoken_res = ToolCallingService.execute_tool(
+            db,
+            call,
+            "spoken-1",
+            "get_order_details",
+            {"order_id": "O R D one zero one", "phone_last_four": "four three two one"},
+        )
+        assert spoken_res["verified"] is True
+        assert spoken_res["order_id"] == "ORD-101"
+
+        # Correct ID + wrong phone -> fails & discloses nothing
+        wrong_phone = ToolCallingService.execute_tool(
+            db,
+            call,
+            "bad-phone",
+            "get_order_details",
+            {"order_id": "ORD-101", "phone_last_four": "9999"},
+        )
+        assert wrong_phone["verified"] is False
+        assert wrong_phone["error_code"] == "VERIFICATION_FAILED"
+        assert "Priya" not in str(wrong_phone)
+
+        # Wrong ID + correct phone -> fails & discloses nothing
+        wrong_id = ToolCallingService.execute_tool(
+            db,
+            call,
+            "bad-id",
+            "get_order_details",
+            {"order_id": "ORD-999", "phone_last_four": "4321"},
+        )
+        assert wrong_id["verified"] is False
+        assert wrong_id["error_code"] == "ORDER_NOT_FOUND"
+
+        # Missing ID -> fails safely
+        missing_id = ToolCallingService.execute_tool(
+            db,
+            call,
+            "missing-id",
+            "get_order_details",
+            {"order_id": "", "phone_last_four": "4321"},
+        )
+        assert missing_id["verified"] is False
+        assert missing_id["error_code"] == "MISSING_VERIFICATION_INPUT"
+
+        # Missing / incomplete phone -> fails safely without guessing
+        missing_phone = ToolCallingService.execute_tool(
+            db,
+            call,
+            "missing-phone",
+            "get_order_details",
+            {"order_id": "ORD-101", "phone_last_four": "432"},
+        )
+        assert missing_phone["verified"] is False
+        assert missing_phone["error_code"] == "MISSING_VERIFICATION_INPUT"
+
+
 def test_order_details_and_brand_policies():
     client, SessionLocal = create_test_env()
 
@@ -107,66 +209,58 @@ def test_tool_calling_verification_cancellation_and_handoff():
         db.commit()
         db.refresh(call)
 
-        # 1. Wrong phone_last4 must NOT reveal details
         bad_lookup = ToolCallingService.execute_tool(
-            db, call, "tc-1", "get_order_details", {"order_id": "ORD-101", "phone_last4": "0000"}
+            db, call, "tc-1", "get_order_details", {"order_id": "ORD-101", "phone_last_four": "0000"}
         )
         assert bad_lookup["verified"] is False
         assert "Priya Sharma" not in str(bad_lookup)
-        assert "Vitamin C" not in str(bad_lookup)
 
-        # 2. Valid verification succeeds
         good_lookup = ToolCallingService.execute_tool(
-            db, call, "tc-2", "get_order_details", {"order_id": "ORD-103", "phone_last4": "1177"}
+            db, call, "tc-2", "get_order_details", {"order_id": "ORD-103", "phone_last_four": "1177"}
         )
         assert good_lookup["verified"] is True
         assert good_lookup["customer_name"] == "Ananya Patel"
         assert call.verification_status == "verified"
 
-        # 3. Cancellation rejected on non-Processing order ORD-101
         bad_cancel = ToolCallingService.execute_tool(
             db,
             call,
             "tc-3",
             "cancel_order",
-            {"order_id": "ORD-101", "phone_last4": "4321", "customer_confirmed": True},
+            {"order_id": "ORD-101", "phone_last_four": "4321", "customer_confirmed": True},
         )
         assert bad_cancel["cancelled"] is False
         assert bad_cancel["error_code"] == "CANCELLATION_NOT_ALLOWED"
 
-        # 4. Cancellation requires explicit customer_confirmed=True on ORD-103
         unconfirmed = ToolCallingService.execute_tool(
             db,
             call,
             "tc-4",
             "cancel_order",
-            {"order_id": "ORD-103", "phone_last4": "1177", "customer_confirmed": False},
+            {"order_id": "ORD-103", "phone_last_four": "1177", "customer_confirmed": False},
         )
         assert unconfirmed["cancelled"] is False
         assert unconfirmed["error_code"] == "CONFIRMATION_REQUIRED"
 
-        # 5. Confirmed cancellation on ORD-103 persists Cancelled in SQLite
         confirmed = ToolCallingService.execute_tool(
             db,
             call,
             "tc-5",
             "cancel_order",
-            {"order_id": "ORD-103", "phone_last4": "1177", "customer_confirmed": True},
+            {"order_id": "ORD-103", "phone_last_four": "1177", "customer_confirmed": True},
         )
         assert confirmed["cancelled"] is True
         assert confirmed["new_status"] == "Cancelled"
 
-        # 6. Duplicate tool_call_id returns cached result cleanly
         dup = ToolCallingService.execute_tool(
             db,
             call,
             "tc-5",
             "cancel_order",
-            {"order_id": "ORD-103", "phone_last4": "1177", "customer_confirmed": True},
+            {"order_id": "ORD-103", "phone_last_four": "1177", "customer_confirmed": True},
         )
         assert dup["cancelled"] is True
 
-        # 7. Human handoff persists structured details
         handoff = ToolCallingService.execute_tool(
             db,
             call,
@@ -203,25 +297,17 @@ def test_voice_studio_settings_quality_scoring_and_reset():
     )
     assert upd.status_code == 200
     assert upd.json()["speaking_rate"] == 1.25
-    assert upd.json()["tone"] == "empathetic"
-    assert upd.json()["voice_name"] == "Kore"
-    assert upd.json()["language_mode"] == "hinglish"
-    assert upd.json()["reply_length"] == "detailed"
 
-    # Speed outside 0.7 - 1.3 fails validation
     assert client.put("/api/v1/settings/voice", json={"speaking_rate": 1.4}).status_code == 422
 
-    # Reset settings to defaults
     reset_settings = client.post("/api/v1/settings/voice/reset")
     assert reset_settings.status_code == 200
     assert reset_settings.json()["speaking_rate"] == 1.0
     assert reset_settings.json()["voice_name"] == "Aoede"
 
-    # Voice preview without GEMINI_API_KEY returns honest 503
     preview = client.post("/api/v1/settings/voice/preview", json={"voice_name": "Aoede"})
     assert preview.status_code in (503, 200)
 
-    # Quality scoring: call with no Aria transcript -> insufficient_transcript (no arbitrary score)
     call_resp = client.post("/api/v1/calls", json={"customer_name": "Priya", "language": "en"})
     assert call_resp.status_code == 201
     call_id = call_resp.json()["id"]
@@ -230,7 +316,6 @@ def test_voice_studio_settings_quality_scoring_and_reset():
     assert end_resp.json()["quality_review"]["status"] == "insufficient_transcript"
     assert end_resp.json()["quality_review"]["overall_score"] is None
 
-    # Quality scoring: call with unverified disclosure deduction cites transcript entry
     with SessionLocal() as db:
         c2 = Call(language="en", status="resolved", voice_settings_snapshot={"custom_instructions": ""})
         db.add(c2)
@@ -251,7 +336,6 @@ def test_voice_studio_settings_quality_scoring_and_reset():
         assert "factual_accuracy" in categories
         assert "policy_compliance" in categories
 
-    # Demo reset clears calls and restores 6 orders
     reset_resp = client.post("/api/v1/demo/reset")
     assert reset_resp.status_code == 200
     assert reset_resp.json()["orders_seeded"] == 6

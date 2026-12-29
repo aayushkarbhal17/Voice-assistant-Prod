@@ -466,14 +466,15 @@ class LiveCallBridge:
                         if fc_id in self._cancelled_tool_ids:
                             continue
 
-                        await self._emit_diag("tool_call", f"{fc.name}({dict(fc.args or {})})")
+                        sanitized_args = ToolCallingService._sanitize_args_for_log(dict(fc.args or {}))
+                        await self._emit_diag("tool_call", f"{fc.name}({sanitized_args})")
                         await self.send_json_safe(
                             {
                                 "type": "tool_event",
                                 "tool_call_id": fc_id,
                                 "tool_name": fc.name,
                                 "status": "started",
-                                "arguments": dict(fc.args or {}),
+                                "arguments": sanitized_args,
                             }
                         )
 

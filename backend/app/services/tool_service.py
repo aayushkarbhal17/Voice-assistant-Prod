@@ -1,5 +1,4 @@
 import logging
-import re
 from typing import Any
 from google.genai import types
 from sqlalchemy.orm import Session
@@ -11,6 +10,16 @@ from app.services.policy_engine import PolicyEngine
 
 logger = logging.getLogger("aria.tools")
 
+_PHONE_ARG_ALIASES = (
+    "phone_last_four",
+    "phone_last4",
+    "last_4_phone_digits",
+    "last_4_phone",
+    "phone_last_4",
+    "phone_number",
+    "phone",
+)
+
 
 class ToolCallingService:
     """Server-side validated tool execution for Aria's Gemini Live conversations."""
@@ -21,23 +30,24 @@ class ToolCallingService:
             types.FunctionDeclaration(
                 name="get_order_details",
                 description=(
-                    "Verify a customer's order ID and last 4 phone digits against the database. "
-                    "MUST be called before revealing any order status, product, amount, or courier details."
+                    "Verify a customer's Order ID and last four phone digits against the Aura Skincare database. "
+                    "Call this ONLY after collecting BOTH order_id and phone_last_four from the customer. "
+                    "Never disclose order information before this returns verified=true."
                 ),
-                parameters_json_schema={
-                    "type": "object",
-                    "properties": {
-                        "order_id": {
-                            "type": "string",
-                            "description": "The Aura Skincare order ID, e.g. ORD-101.",
-                        },
-                        "phone_last4": {
-                            "type": "string",
-                            "description": "Exact 4-digit phone verification suffix provided by the customer.",
-                        },
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "order_id": types.Schema(
+                            type=types.Type.STRING,
+                            description="The Aura Skincare Order ID, e.g. ORD-103.",
+                        ),
+                        "phone_last_four": types.Schema(
+                            type=types.Type.STRING,
+                            description="The last four digits of the customer's phone number, e.g. 1177.",
+                        ),
                     },
-                    "required": ["order_id", "phone_last4"],
-                },
+                    required=["order_id", "phone_last_four"],
+                ),
             ),
             types.FunctionDeclaration(
                 name="cancel_order",
@@ -45,24 +55,24 @@ class ToolCallingService:
                     "Cancel an Aura Skincare order. Only allowed for Processing orders after repeating "
                     "order details and receiving explicit customer confirmation."
                 ),
-                parameters_json_schema={
-                    "type": "object",
-                    "properties": {
-                        "order_id": {
-                            "type": "string",
-                            "description": "Verified order ID, e.g. ORD-103.",
-                        },
-                        "phone_last4": {
-                            "type": "string",
-                            "description": "Verified 4-digit phone suffix.",
-                        },
-                        "customer_confirmed": {
-                            "type": "boolean",
-                            "description": "True ONLY after the customer explicitly confirmed cancelling after hearing order details.",
-                        },
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "order_id": types.Schema(
+                            type=types.Type.STRING,
+                            description="Verified Order ID, e.g. ORD-103.",
+                        ),
+                        "phone_last_four": types.Schema(
+                            type=types.Type.STRING,
+                            description="Verified last four phone digits, e.g. 1177.",
+                        ),
+                        "customer_confirmed": types.Schema(
+                            type=types.Type.BOOLEAN,
+                            description="True ONLY after the customer explicitly confirmed cancelling after hearing order details.",
+                        ),
                     },
-                    "required": ["order_id", "phone_last4", "customer_confirmed"],
-                },
+                    required=["order_id", "phone_last_four", "customer_confirmed"],
+                ),
             ),
             types.FunctionDeclaration(
                 name="transfer_to_human",
@@ -70,31 +80,51 @@ class ToolCallingService:
                     "Escalate the conversation to a human support specialist for damaged/defective items, "
                     "explicit human requests, or unsupported policy questions."
                 ),
-                parameters_json_schema={
-                    "type": "object",
-                    "properties": {
-                        "reason": {
-                            "type": "string",
-                            "description": "Clear reason for human escalation.",
-                        },
-                        "conversation_summary": {
-                            "type": "string",
-                            "description": "Brief factual summary of what the customer asked and what was checked.",
-                        },
-                        "customer_name": {
-                            "type": "string",
-                            "description": "Customer name if known.",
-                        },
-                        "order_id": {
-                            "type": "string",
-                            "description": "Verified order ID if applicable.",
-                        },
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "reason": types.Schema(
+                            type=types.Type.STRING,
+                            description="Clear reason for human escalation.",
+                        ),
+                        "conversation_summary": types.Schema(
+                            type=types.Type.STRING,
+                            description="Brief factual summary of what the customer asked and what was checked.",
+                        ),
+                        "customer_name": types.Schema(
+                            type=types.Type.STRING,
+                            description="Customer name if known.",
+                        ),
+                        "order_id": types.Schema(
+                            type=types.Type.STRING,
+                            description="Verified Order ID if applicable.",
+                        ),
                     },
-                    "required": ["reason", "conversation_summary"],
-                },
+                    required=["reason", "conversation_summary"],
+                ),
             ),
         ]
         return [types.Tool(function_declarations=declarations)]
+
+    @staticmethod
+    def _extract_raw_phone(args: dict[str, Any]) -> str:
+        for key in _PHONE_ARG_ALIASES:
+            val = args.get(key)
+            if val is not None and str(val).strip():
+                return str(val).strip()
+        return ""
+
+    @staticmethod
+    def _sanitize_args_for_log(args: dict[str, Any]) -> dict[str, Any]:
+        """Never persist or log full phone numbers; store only masked/last-4 representation."""
+        sanitized: dict[str, Any] = {}
+        for k, v in args.items():
+            if k in _PHONE_ARG_ALIASES:
+                norm = order_service.normalize_phone_last_four(str(v or ""))
+                sanitized[k] = f"****{norm}" if norm else "<incomplete>"
+            else:
+                sanitized[k] = v
+        return sanitized
 
     @classmethod
     def execute_tool(
@@ -116,6 +146,13 @@ class ToolCallingService:
             return existing_log.result
 
         args = arguments or {}
+        logger.info(
+            "[call=%s] Tool call %s received arg_names=%s",
+            call.id,
+            tool_name,
+            sorted(args.keys()),
+        )
+
         if tool_name == "get_order_details":
             result = cls._handle_get_order_details(db, call, args)
         elif tool_name == "cancel_order":
@@ -130,7 +167,7 @@ class ToolCallingService:
             call_id=call.id,
             tool_call_id=tool_call_id,
             tool_name=tool_name,
-            arguments=args,
+            arguments=cls._sanitize_args_for_log(args),
             result=result,
             success=success,
             cancelled=False,
@@ -157,49 +194,84 @@ class ToolCallingService:
             log_entry.cancelled = True
             db.commit()
 
-    @staticmethod
-    def _validate_last4(phone_last4: str) -> str | None:
-        cleaned = re.sub(r"\D", "", (phone_last4 or "").strip())
-        return cleaned if len(cleaned) == 4 else None
-
     @classmethod
     def _handle_get_order_details(
         cls, db: Session, call: Call, args: dict[str, Any]
     ) -> dict[str, Any]:
         raw_order_id = str(args.get("order_id") or "").strip()
-        raw_last4 = str(args.get("phone_last4") or "").strip()
-        valid_last4 = cls._validate_last4(raw_last4)
+        normalized_order_id = order_service.normalize_order_id(raw_order_id)
+        raw_phone = cls._extract_raw_phone(args)
+        valid_last4 = order_service.normalize_phone_last_four(raw_phone)
 
-        if not raw_order_id or not valid_last4:
+        if not normalized_order_id or not valid_last4:
             if call.verification_status != "verified":
                 call.verification_status = "failed"
+            reason = (
+                "missing_order_id"
+                if not normalized_order_id
+                else "missing_or_incomplete_phone_last_four"
+            )
+            logger.info(
+                "[call=%s] get_order_details normalized_order_id=%r order_exists=unknown verified=False reason=%s",
+                call.id,
+                normalized_order_id,
+                reason,
+            )
             return {
                 "verified": False,
                 "success": False,
                 "error_code": "MISSING_VERIFICATION_INPUT",
-                "message": "Both a valid Order ID and the 4-digit phone suffix are required before disclosing any order details.",
+                "message": (
+                    "Both a valid Order ID (e.g. ORD-103) and all 4 final digits of the phone number "
+                    "are required. Ask the customer to repeat the missing or unclear information."
+                ),
             }
 
         try:
-            order = order_service.verify_and_get_order(db, order_id=raw_order_id, phone_last4=valid_last4)
+            order = order_service.get_order_by_id(db, normalized_order_id)
         except OrderNotFoundError:
             if call.verification_status != "verified":
                 call.verification_status = "failed"
+            logger.info(
+                "[call=%s] get_order_details normalized_order_id=%r order_exists=False verified=False reason=order_not_found",
+                call.id,
+                normalized_order_id,
+            )
             return {
                 "verified": False,
                 "success": False,
                 "error_code": "ORDER_NOT_FOUND",
-                "message": f"No order matching '{raw_order_id.upper()}' was found. Ask the customer to recheck the Order ID.",
+                "message": (
+                    f"No order matching '{normalized_order_id}' exists. "
+                    "Ask the customer to repeat or double-check their Order ID without disclosing any data."
+                ),
             }
+
+        try:
+            order = order_service.verify_and_get_order(db, order_id=normalized_order_id, phone_last4=valid_last4)
         except OrderVerificationError:
             if call.verification_status != "verified":
                 call.verification_status = "failed"
+            logger.info(
+                "[call=%s] get_order_details normalized_order_id=%r order_exists=True verified=False reason=phone_last_four_mismatch",
+                call.id,
+                normalized_order_id,
+            )
             return {
                 "verified": False,
                 "success": False,
                 "error_code": "VERIFICATION_FAILED",
-                "message": "The 4-digit phone verification did not match. Ask the customer again without revealing any order details.",
+                "message": (
+                    "The last four phone digits did not match our record for this Order ID. "
+                    "Ask the customer to repeat the last four digits without revealing any order details."
+                ),
             }
+
+        logger.info(
+            "[call=%s] get_order_details normalized_order_id=%r order_exists=True verified=True",
+            call.id,
+            order.order_id,
+        )
 
         call.verification_status = "verified"
         call.order_id = order.order_id
@@ -231,34 +303,63 @@ class ToolCallingService:
         cls, db: Session, call: Call, args: dict[str, Any]
     ) -> dict[str, Any]:
         raw_order_id = str(args.get("order_id") or "").strip()
-        raw_last4 = str(args.get("phone_last4") or "").strip()
+        normalized_order_id = order_service.normalize_order_id(raw_order_id)
+        raw_phone = cls._extract_raw_phone(args)
+        valid_last4 = order_service.normalize_phone_last_four(raw_phone)
         customer_confirmed = bool(args.get("customer_confirmed", False))
-        valid_last4 = cls._validate_last4(raw_last4)
 
         call.customer_intent = "cancellation"
 
-        if not raw_order_id or not valid_last4:
+        if not normalized_order_id or not valid_last4:
+            logger.info(
+                "[call=%s] cancel_order normalized_order_id=%r verified=False reason=missing_verification_input",
+                call.id,
+                normalized_order_id,
+            )
             return {
                 "success": False,
                 "cancelled": False,
                 "error_code": "VERIFICATION_REQUIRED",
-                "message": "Order ID and 4-digit phone verification are required to cancel an order.",
+                "message": "Both Order ID and all 4 final phone digits are required to cancel an order.",
             }
 
         try:
-            order = order_service.verify_and_get_order(db, order_id=raw_order_id, phone_last4=valid_last4)
-        except (OrderNotFoundError, OrderVerificationError) as exc:
+            order = order_service.verify_and_get_order(db, order_id=normalized_order_id, phone_last4=valid_last4)
+        except OrderNotFoundError:
+            logger.info(
+                "[call=%s] cancel_order normalized_order_id=%r order_exists=False verified=False reason=order_not_found",
+                call.id,
+                normalized_order_id,
+            )
+            return {
+                "success": False,
+                "cancelled": False,
+                "error_code": "ORDER_NOT_FOUND",
+                "message": f"Order '{normalized_order_id}' was not found.",
+            }
+        except OrderVerificationError:
+            logger.info(
+                "[call=%s] cancel_order normalized_order_id=%r order_exists=True verified=False reason=phone_last_four_mismatch",
+                call.id,
+                normalized_order_id,
+            )
             return {
                 "success": False,
                 "cancelled": False,
                 "error_code": "VERIFICATION_FAILED",
-                "message": str(exc),
+                "message": "Phone verification digits do not match this order.",
             }
 
         call.verification_status = "verified"
         call.order_id = order.order_id
 
         if not PolicyEngine.can_cancel(order.status):
+            logger.info(
+                "[call=%s] cancel_order normalized_order_id=%r verified=True cancelled=False reason=status_%s",
+                call.id,
+                order.order_id,
+                order.status,
+            )
             return {
                 "success": False,
                 "cancelled": False,
@@ -292,6 +393,11 @@ class ToolCallingService:
         db.commit()
         db.refresh(order)
 
+        logger.info(
+            "[call=%s] cancel_order normalized_order_id=%r verified=True cancelled=True",
+            call.id,
+            order.order_id,
+        )
         return {
             "success": True,
             "cancelled": True,
@@ -309,7 +415,8 @@ class ToolCallingService:
         reason = str(args.get("reason") or "Customer escalation requested").strip()
         summary = str(args.get("conversation_summary") or "").strip()
         arg_name = str(args.get("customer_name") or "").strip() or None
-        arg_order = str(args.get("order_id") or "").strip().upper() or None
+        raw_order = str(args.get("order_id") or "").strip()
+        arg_order = order_service.normalize_order_id(raw_order) if raw_order else None
 
         verified_order = call.order_id if call.verification_status == "verified" else None
         customer_name = call.customer_name or arg_name
