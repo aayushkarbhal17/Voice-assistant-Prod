@@ -73,6 +73,8 @@ class LiveCallBridge:
         self._detected_language: str | None = None
         self._cancelled_tool_ids: set[str] = set()
         self._ws_send_lock = asyncio.Lock()
+        self._gemini_send_lock = asyncio.Lock()
+        self._in_tool_execution = False
 
     async def send_json_safe(self, payload: dict[str, Any]) -> None:
         if self.closed:
@@ -331,6 +333,21 @@ class LiveCallBridge:
                         finished.get_name(),
                         exc,
                     )
+                    if exc is not None:
+                        logger.error(
+                            "[call=%s] Task %s raised exception",
+                            self.call_id,
+                            finished.get_name(),
+                            exc_info=exc,
+                        )
+                        await self._emit_diag("provider_exception", f"{finished.get_name()}: {exc}")
+                        await self.send_json_safe(
+                            {
+                                "type": "error",
+                                "code": "GEMINI_LIVE_ERROR",
+                                "detail": f"Voice session interrupted ({finished.get_name()}): {exc}",
+                            }
+                        )
                 for task in pending:
                     task.cancel()
 
@@ -387,6 +404,9 @@ class LiveCallBridge:
                     self._pcm_chunks_received += 1
                     self._last_activity_monotonic = time.monotonic()
                     self._silence_checkin_sent = False
+                    if self._in_tool_execution:
+                        # Avoid interleaving realtime audio while a tool_call -> tool_response handshake is in flight
+                        continue
                     if self._pcm_chunks_received == 1 or self._pcm_chunks_received % 50 == 0:
                         logger.info(
                             "[call=%s] Forwarded %d PCM chunks (%d bytes latest) to Gemini",
@@ -394,9 +414,10 @@ class LiveCallBridge:
                             self._pcm_chunks_received,
                             len(raw_bytes),
                         )
-                    await self.session.send_realtime_input(
-                        audio=types.Blob(data=raw_bytes, mime_type="audio/pcm;rate=16000")
-                    )
+                    async with self._gemini_send_lock:
+                        await self.session.send_realtime_input(
+                            audio=types.Blob(data=raw_bytes, mime_type="audio/pcm;rate=16000")
+                        )
                     continue
 
                 text_data = msg.get("text")
@@ -406,7 +427,8 @@ class LiveCallBridge:
                     if msg_type == "audio_end":
                         self._last_user_speech_end_monotonic = time.monotonic()
                         self._awaiting_first_audio_chunk = True
-                        await self.session.send_realtime_input(audio_stream_end=True)
+                        async with self._gemini_send_lock:
+                            await self.session.send_realtime_input(audio_stream_end=True)
                     elif msg_type == "text_input" and payload.get("text"):
                         self._last_activity_monotonic = time.monotonic()
                         self._silence_checkin_sent = False
@@ -416,10 +438,11 @@ class LiveCallBridge:
                         with SessionLocal() as db:
                             entry_out = self._record_transcript(db, "customer", user_text, self._detected_language)
                         await self.send_json_safe({"type": "transcript", "entry": entry_out})
-                        await self.session.send_client_content(
-                            turns=types.Content(role="user", parts=[types.Part(text=user_text)]),
-                            turn_complete=True,
-                        )
+                        async with self._gemini_send_lock:
+                            await self.session.send_client_content(
+                                turns=types.Content(role="user", parts=[types.Part(text=user_text)]),
+                                turn_complete=True,
+                            )
                     elif msg_type == "update_settings":
                         with SessionLocal() as db:
                             cfg = settings_service.get_voice_settings(db)
@@ -460,64 +483,72 @@ class LiveCallBridge:
                 if message.tool_call and message.tool_call.function_calls:
                     await self.send_json_safe({"type": "aria_state", "state": "thinking"})
                     function_responses: list[types.FunctionResponse] = []
+                    self._in_tool_execution = True
+                    try:
+                        for fc in message.tool_call.function_calls:
+                            fc_id = fc.id or f"tool-{int(time.monotonic() * 1000)}"
+                            if fc_id in self._cancelled_tool_ids:
+                                continue
 
-                    for fc in message.tool_call.function_calls:
-                        fc_id = fc.id or f"tool-{int(time.monotonic() * 1000)}"
-                        if fc_id in self._cancelled_tool_ids:
-                            continue
-
-                        sanitized_args = ToolCallingService._sanitize_args_for_log(dict(fc.args or {}))
-                        await self._emit_diag("tool_call", f"{fc.name}({sanitized_args})")
-                        await self.send_json_safe(
-                            {
-                                "type": "tool_event",
-                                "tool_call_id": fc_id,
-                                "tool_name": fc.name,
-                                "status": "started",
-                                "arguments": sanitized_args,
-                            }
-                        )
-
-                        with SessionLocal() as db:
-                            call = db.query(Call).filter(Call.id == self.call_id).first()
-                            if call is None:
-                                break
-                            result = ToolCallingService.execute_tool(
-                                db=db,
-                                call=call,
-                                tool_call_id=fc_id,
-                                tool_name=fc.name or "",
-                                arguments=dict(fc.args or {}),
+                            sanitized_args = ToolCallingService._sanitize_args_for_log(dict(fc.args or {}))
+                            await self._emit_diag("tool_call", f"{fc.name}({sanitized_args})")
+                            await self.send_json_safe(
+                                {
+                                    "type": "tool_event",
+                                    "tool_call_id": fc_id,
+                                    "tool_name": fc.name,
+                                    "status": "started",
+                                    "arguments": sanitized_args,
+                                }
                             )
 
-                        if fc_id in self._cancelled_tool_ids:
                             with SessionLocal() as db:
-                                ToolCallingService.mark_tool_cancelled(db, self.call_id, fc_id)
-                            continue
+                                call = db.query(Call).filter(Call.id == self.call_id).first()
+                                if call is None:
+                                    break
+                                result = ToolCallingService.execute_tool(
+                                    db=db,
+                                    call=call,
+                                    tool_call_id=fc_id,
+                                    tool_name=fc.name or "",
+                                    arguments=dict(fc.args or {}),
+                                )
 
-                        await self.send_json_safe(
-                            {
-                                "type": "tool_event",
-                                "tool_call_id": fc_id,
-                                "tool_name": fc.name,
-                                "status": "completed",
-                                "result": result,
-                            }
-                        )
+                            if fc_id in self._cancelled_tool_ids:
+                                with SessionLocal() as db:
+                                    ToolCallingService.mark_tool_cancelled(db, self.call_id, fc_id)
+                                continue
 
-                        if fc.name == "transfer_to_human" and result.get("handoff"):
-                            await self.send_json_safe({"type": "handoff", "details": result["handoff"]})
-
-                        function_responses.append(
-                            types.FunctionResponse(
-                                name=fc.name,
-                                id=fc_id,
-                                response={"result": result},
+                            await self.send_json_safe(
+                                {
+                                    "type": "tool_event",
+                                    "tool_call_id": fc_id,
+                                    "tool_name": fc.name,
+                                    "status": "completed",
+                                    "result": result,
+                                }
                             )
-                        )
 
-                    if function_responses:
-                        await self.session.send_tool_response(function_responses=function_responses)
+                            if fc.name == "transfer_to_human" and result.get("handoff"):
+                                await self.send_json_safe({"type": "handoff", "details": result["handoff"]})
+
+                            function_responses.append(
+                                types.FunctionResponse(
+                                    name=fc.name,
+                                    id=fc_id,
+                                    response={"result": result},
+                                )
+                            )
+
+                        if function_responses:
+                            async with self._gemini_send_lock:
+                                await self.session.send_tool_response(function_responses=function_responses)
+                            await self._emit_diag(
+                                "tool_response_sent",
+                                ", ".join(f"{fr.name}({fr.id})" for fr in function_responses),
+                            )
+                    finally:
+                        self._in_tool_execution = False
 
                 sc = message.server_content
                 if not sc:
