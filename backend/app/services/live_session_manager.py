@@ -86,6 +86,7 @@ class LiveCallBridge:
         self.closed = False
 
         self._last_activity_monotonic = time.monotonic()
+        self._last_customer_activity_monotonic = time.monotonic()
         self._last_user_speech_end_monotonic: float | None = None
         self._awaiting_first_audio_chunk = False
         self._latency_samples_ms: list[float] = []
@@ -396,6 +397,10 @@ class LiveCallBridge:
             await self._emit_diag("session_closed", "WebSocket/Gemini session finalized")
             session_registry.unregister(self.call_id)
             self._finalize_call_metrics()
+            try:
+                await self.websocket.close(code=1000)
+            except Exception:
+                pass
 
     async def _wait_without_provider(self) -> None:
         """Honest idle loop when GEMINI_API_KEY is not configured yet."""
@@ -434,7 +439,9 @@ class LiveCallBridge:
                     self._pcm_chunks_received += 1
                     # Only reset silence timer when non-silent speech energy is detected
                     if _pcm16_rms(raw_bytes) >= 350.0:
-                        self._last_activity_monotonic = time.monotonic()
+                        now_m = time.monotonic()
+                        self._last_activity_monotonic = now_m
+                        self._last_customer_activity_monotonic = now_m
                         self._silence_checkin_sent = False
                     if self._in_tool_execution:
                         # Avoid interleaving realtime audio while a tool_call -> tool_response handshake is in flight
@@ -462,7 +469,9 @@ class LiveCallBridge:
                         async with self._gemini_send_lock:
                             await self.session.send_realtime_input(audio_stream_end=True)
                     elif msg_type == "text_input" and payload.get("text"):
-                        self._last_activity_monotonic = time.monotonic()
+                        now_m = time.monotonic()
+                        self._last_activity_monotonic = now_m
+                        self._last_customer_activity_monotonic = now_m
                         self._silence_checkin_sent = False
                         self._last_user_speech_end_monotonic = time.monotonic()
                         self._awaiting_first_audio_chunk = True
@@ -600,7 +609,10 @@ class LiveCallBridge:
 
                 if sc.input_transcription and sc.input_transcription.text:
                     self._pending_input_text.append(sc.input_transcription.text)
-                    self._last_user_speech_end_monotonic = time.monotonic()
+                    now_m = time.monotonic()
+                    self._last_customer_activity_monotonic = now_m
+                    self._silence_checkin_sent = False
+                    self._last_user_speech_end_monotonic = now_m
                     self._awaiting_first_audio_chunk = True
                     if sc.input_transcription.language_code:
                         self._detected_language = sc.input_transcription.language_code
@@ -636,6 +648,8 @@ class LiveCallBridge:
                     turn_label = "greeting_turn_complete" if not self._greeting_completed else "turn_complete"
                     self._greeting_completed = True
                     self._turn_audio_started = False
+                    if not self._silence_checkin_sent:
+                        self._last_customer_activity_monotonic = time.monotonic()
                     await self._emit_diag(turn_label, "returning to listening state")
                     self._flush_pending_input()
                     self._flush_pending_output(interrupted=False)
@@ -686,7 +700,7 @@ class LiveCallBridge:
 
         while not self.closed:
             await asyncio.sleep(2.0)
-            elapsed = time.monotonic() - self._last_activity_monotonic
+            elapsed = time.monotonic() - self._last_customer_activity_monotonic
 
             if elapsed >= checkin_after and not self._silence_checkin_sent:
                 self._silence_checkin_sent = True

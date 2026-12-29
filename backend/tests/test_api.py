@@ -7,6 +7,7 @@ from app.core.database import get_db, run_safe_migrations
 from app.main import app
 from app.models.call import Call, TranscriptEntry
 from app.services import order_service, quality_service, seed_service, settings_service
+from app.services.live_session_manager import _infer_language_from_text, _pcm16_rms
 from app.services.policy_engine import PolicyEngine
 from app.services.tool_service import ToolCallingService
 
@@ -340,3 +341,17 @@ def test_voice_studio_settings_quality_scoring_and_reset():
     assert reset_resp.status_code == 200
     assert reset_resp.json()["orders_seeded"] == 6
     assert client.get("/api/v1/calls/metrics").json()["total_calls"] == 0
+
+
+def test_pcm_rms_and_language_inference():
+    import struct
+
+    silent_pcm = b"\x00\x00" * 1600
+    assert _pcm16_rms(silent_pcm) == 0.0
+
+    speech_pcm = struct.pack("<100h", *([2500] * 100))
+    assert _pcm16_rms(speech_pcm) >= 2499.0
+
+    assert _infer_language_from_text("नमस्ते मेरा ऑर्डर कहाँ है", None) == "hi"
+    assert _infer_language_from_text("mera order kab aayega", None) == "hinglish"
+    assert _infer_language_from_text("Where is my order?", None) == "en"
