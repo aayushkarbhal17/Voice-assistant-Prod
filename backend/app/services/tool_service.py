@@ -4,7 +4,8 @@ from google.genai import types
 from sqlalchemy.orm import Session
 
 from app.models.call import Call, ToolCallLog
-from app.services import order_service
+from app.services import escalation_service, order_service, settings_service, telephony_service
+from app.services.escalation_service import DuplicateEscalationError
 from app.services.order_service import (
     OrderNotFoundError,
     OrderValidationError,
@@ -212,6 +213,40 @@ class ToolCallingService:
                     required=["reason", "conversation_summary"],
                 ),
             ),
+            types.FunctionDeclaration(
+                name="request_manager_handoff",
+                description=(
+                    "Initiate a live phone transfer / escalation to an Aura Skincare manager. "
+                    "Call ONLY after explicitly asking for and receiving clear customer consent (customer_consent=true). "
+                    "Never accept or specify a phone number; backend selects the configured manager phone."
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "reason": types.Schema(
+                            type=types.Type.STRING,
+                            description="Why manager assistance is required.",
+                        ),
+                        "customer_issue_summary": types.Schema(
+                            type=types.Type.STRING,
+                            description="Factual summary of the customer's issue, verification state, and what Sam already checked.",
+                        ),
+                        "order_number": types.Schema(
+                            type=types.Type.STRING,
+                            description="Related Aura Skincare Order Number if available.",
+                        ),
+                        "customer_consent": types.Schema(
+                            type=types.Type.BOOLEAN,
+                            description="Must be true ONLY after the customer explicitly agreed to be connected to the manager.",
+                        ),
+                        "call_session_id": types.Schema(
+                            type=types.Type.STRING,
+                            description="Current active voice call session ID.",
+                        ),
+                    },
+                    required=["reason", "customer_issue_summary", "customer_consent", "call_session_id"],
+                ),
+            ),
         ]
         return [types.Tool(function_declarations=declarations)]
 
@@ -281,6 +316,8 @@ class ToolCallingService:
             result = cls._handle_cancel_order(db, call, args)
         elif tool_name == "update_customer_information":
             result = cls._handle_update_customer_information(db, call, args)
+        elif tool_name == "request_manager_handoff":
+            result = cls._handle_request_manager_handoff(db, call, args)
         elif tool_name == "transfer_to_human":
             result = cls._handle_transfer_to_human(db, call, args)
         else:
@@ -831,4 +868,176 @@ class ToolCallingService:
             "transferred": True,
             "handoff": handoff_payload,
             "message": "The call has been queued for a human Aura Skincare support specialist.",
+        }
+
+    @classmethod
+    def _handle_request_manager_handoff(
+        cls, db: Session, call: Call, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        reason = str(args.get("reason") or "").strip()
+        issue_summary = str(args.get("customer_issue_summary") or "").strip()
+        raw_order = str(args.get("order_number") or "").strip()
+        order_number = (
+            order_service.normalize_order_id(raw_order)
+            if raw_order
+            else (call.order_id if call.verification_status == "verified" else None)
+        )
+        customer_consent = bool(args.get("customer_consent", False))
+        passed_session_id = str(args.get("call_session_id") or "").strip()
+
+        # 1. Explicit customer consent check
+        if not customer_consent:
+            return {
+                "success": False,
+                "escalated": False,
+                "call_initiated": False,
+                "error_code": "CONSENT_REQUIRED",
+                "message": (
+                    "Explicit customer consent is required before calling a manager. Ask: "
+                    "\"I'm sorry I couldn't resolve this completely. Would you like me to connect you with our manager for further assistance?\""
+                ),
+            }
+
+        # 2. Validate active call session & reject arbitrary/inactive session IDs
+        if call.ended_at is not None or call.status not in ("active", "pending_handoff"):
+            return {
+                "success": False,
+                "escalated": False,
+                "call_initiated": False,
+                "error_code": "INVALID_CALL_SESSION",
+                "message": "Handoff rejected: call session is no longer active.",
+            }
+        if passed_session_id and passed_session_id != call.id:
+            return {
+                "success": False,
+                "escalated": False,
+                "call_initiated": False,
+                "error_code": "INVALID_CALL_SESSION",
+                "message": "Handoff rejected: call_session_id does not match the active session.",
+            }
+
+        if not reason or not issue_summary:
+            return {
+                "success": False,
+                "escalated": False,
+                "call_initiated": False,
+                "error_code": "MISSING_ESCALATION_DETAILS",
+                "message": "Both escalation reason and customer issue summary are required.",
+            }
+
+        # 3. Manager phone comes strictly from backend settings (never from LLM args)
+        voice_settings = settings_service.get_voice_settings(db)
+        if not voice_settings.handoff_enabled:
+            return {
+                "success": False,
+                "escalated": False,
+                "call_initiated": False,
+                "error_code": "HANDOFF_DISABLED",
+                "message": "Human manager handoff is currently disabled by operations.",
+            }
+        manager_phone = voice_settings.manager_phone
+
+        # 4. Fetch verified customer phone if linked to a verified order
+        customer_phone: str | None = None
+        if call.verification_status == "verified" and (order_number or call.order_id):
+            linked = order_service.get_order_by_id_or_none(db, order_number or call.order_id or "")
+            if linked:
+                customer_phone = linked.customer_phone
+                order_number = linked.order_id
+                if not call.customer_name:
+                    call.customer_name = linked.customer_name
+
+        # 5. Create escalation record with duplicate-session guard
+        try:
+            escalation = escalation_service.create_escalation(
+                db,
+                customer_name=call.customer_name,
+                customer_phone=customer_phone,
+                order_number=order_number,
+                issue_summary=issue_summary,
+                escalation_reason=reason,
+                customer_consent=True,
+                manager_phone=manager_phone,
+                call_session_id=call.id,
+                status="Pending",
+            )
+        except DuplicateEscalationError as dup_exc:
+            return {
+                "success": False,
+                "escalated": True,
+                "duplicate_prevented": True,
+                "escalation_id": dup_exc.existing.id,
+                "status": dup_exc.existing.status,
+                "error_code": "DUPLICATE_HANDOFF_BLOCKED",
+                "message": (
+                    f"An escalation ({dup_exc.existing.id}, status={dup_exc.existing.status}) is already in progress "
+                    "for this call session. Do not place another call."
+                ),
+            }
+
+        handoff_payload = {
+            "escalation_id": escalation.id,
+            "customer_name": call.customer_name or "Unverified / Not provided",
+            "verified_order": order_number or "None",
+            "reason": reason,
+            "conversation_summary": issue_summary,
+        }
+        call.human_handoff = True
+        call.status = "pending_handoff"
+        call.outcome = "handoff_required"
+        call.resolution_status = "escalated"
+        call.handoff_reason = reason
+        call.handoff_details = handoff_payload
+        call.customer_intent = call.customer_intent or "human_handoff"
+        db.commit()
+
+        # 6. Place real outbound telephony call via backend Twilio integration
+        call_result = telephony_service.initiate_manager_outbound_call_sync(
+            escalation_id=escalation.id,
+            manager_phone=manager_phone,
+        )
+
+        if call_result.initiated:
+            updated_esc = escalation_service.update_escalation(
+                db,
+                escalation.id,
+                status="Calling",
+                telephony_call_sid=call_result.call_sid,
+                call_outcome=call_result.outcome,
+            )
+            return {
+                "success": True,
+                "escalated": True,
+                "call_initiated": True,
+                "escalation_id": updated_esc.id,
+                "status": updated_esc.status,
+                "telephony_call_sid": updated_esc.telephony_call_sid,
+                "handoff": handoff_payload,
+                "message": (
+                    "Outbound call to manager is now ringing. Keep the customer on the line and tell them "
+                    "you are connecting them to our manager now—wait for the manager to answer."
+                ),
+            }
+
+        # Honest fallback when Twilio isn't configured or call placement fails
+        updated_esc = escalation_service.update_escalation(
+            db,
+            escalation.id,
+            status="Failed",
+            call_outcome=call_result.outcome,
+        )
+        return {
+            "success": False,
+            "escalated": True,
+            "call_initiated": False,
+            "escalation_id": updated_esc.id,
+            "status": updated_esc.status,
+            "error_code": "MANAGER_UNAVAILABLE",
+            "reason": call_result.detail,
+            "handoff": handoff_payload,
+            "message": (
+                "The live manager call could not connect. Do NOT claim the manager answered. "
+                'Say politely: "I\'m sorry, our manager is unavailable right now. '
+                'I can record your request so our team can contact you."'
+            ),
         }

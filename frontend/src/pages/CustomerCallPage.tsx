@@ -290,6 +290,11 @@ export function CustomerCallPage() {
             audioEngineRef.current?.setPlaybackRate(msg.speaking_rate);
           } else if (msg.type === 'handoff' && msg.details) {
             setHandoffInfo(msg.details);
+          } else if (msg.type === 'handoff_connected') {
+            setGeminiConnStatus('manager_bridged');
+            pushDiagEvent('handoff_connected', msg.detail ?? 'Bridged directly with manager');
+          } else if (msg.type === 'handoff_failed') {
+            pushDiagEvent('handoff_failed', msg.detail ?? 'Manager unavailable');
           } else if (msg.type === 'call_ended') {
             setAriaState('ended');
             ws.close();

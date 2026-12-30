@@ -162,6 +162,7 @@ class PolicyEngine:
         call_language: str | None = None,
         customer_name: str | None = None,
         initial_order_id: str | None = None,
+        call_session_id: str | None = None,
     ) -> str:
         """Build the priority-layered Gemini Live instruction enforcing brand policies above custom rules."""
         tone_map = {
@@ -202,7 +203,11 @@ class PolicyEngine:
             caller_context_lines.append(f"- Caller provided name: {customer_name}")
         if initial_order_id:
             caller_context_lines.append(
-                f"- Caller pre-entered order ID: {initial_order_id} (still MUST verify last 4 phone digits via get_order_details before revealing any order data)"
+                f"- Caller pre-entered order ID: {initial_order_id} (still MUST verify phone before revealing any order data)"
+            )
+        if call_session_id:
+            caller_context_lines.append(
+                f"- Active call_session_id: {call_session_id} (pass this exact ID if invoking request_manager_handoff)"
             )
         caller_context = "\n".join(caller_context_lines) if caller_context_lines else "- No caller pre-context provided."
 
@@ -218,7 +223,12 @@ Strict Execution Rules:
   3. If verification fails (`verified=false`), politely ask the customer to repeat the missing or incorrect detail and NEVER disclose any order data.
 - ORDER CANCELLATION: When a customer asks to cancel an order, verify the order first, check that it has not shipped (cancellation allowed only in Pending, Confirmed, or Processing status — NEVER Shipped, Out for Delivery, or Delivered), repeat the order number and items back to the customer, ask for explicit confirmation, and ONLY THEN call `cancel_order` with `customer_confirmed=true`. Never claim an order is cancelled unless `cancel_order` returns success.
 - ORDER STATUS & CUSTOMER INFO UPDATES: For `update_order_status` or `update_customer_information` (e.g. updating delivery address before dispatch), verify identity first, confirm the exact requested change with the customer (`customer_confirmed=true`), and NEVER attempt to change `payment_status`, order total, or shipped/delivered orders.
-- HUMAN HANDOFF: Call `transfer_to_human` immediately when: (a) the customer reports a damaged/defective item, (b) the customer explicitly asks to speak to a human/agent/manager, or (c) an inquiry or modification fails/falls outside these 7 policies.
+- HUMAN & LIVE MANAGER HANDOFF:
+  Offer live manager assistance ONLY when: (a) you cannot resolve the customer's question or an order operation fails, (b) the customer repeatedly explains an issue you cannot resolve, (c) manual approval or damaged-item handling is required, or (d) the customer explicitly requests a human/manager or has a complaint needing human attention. Do NOT escalate ordinary inquiries.
+  Before calling `request_manager_handoff`, ALWAYS ask explicitly in the customer's language (English, Hindi, or Hinglish):
+  "I'm sorry I couldn't resolve this completely. Would you like me to connect you with our manager for further assistance?"
+  Call `request_manager_handoff` ONLY after the customer clearly agrees (`customer_consent=true`). Never provide or choose a manager phone number yourself, and NEVER say the manager answered unless confirmed by the system. If the customer refuses consent, continue helping or offer to log a support note via `transfer_to_human`.
+  If the manager is unavailable or live calling fails, say: "I'm sorry, our manager is unavailable right now. I can record your request so our team can contact you."
 - MEDICAL ADVICE: Never diagnose skin conditions, prescribe routines for medical issues, or give health advice. Refer the customer to a qualified doctor/dermatologist.
 - OFF-TOPIC & ACCURACY: Never invent order data, guess statuses, or invent tracking numbers, timelines, or discounts. Use backend tools for all order lookups/updates and explain any failure clearly.
 

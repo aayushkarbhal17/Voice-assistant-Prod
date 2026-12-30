@@ -1,5 +1,6 @@
 from array import array
 import asyncio
+import base64
 from datetime import datetime, timezone
 import json
 import logging
@@ -17,6 +18,7 @@ from app.models.call import Call, TranscriptEntry
 from app.models.voice_settings import VoiceSettings
 from app.services import call_service, quality_service, settings_service
 from app.services.policy_engine import PolicyEngine
+from app.services.telephony_service import mulaw_8k_to_pcm16_24k, pcm16_16k_to_mulaw_8k
 from app.services.tool_service import ToolCallingService
 from app.services.voice_provider import GeminiLiveVoiceProvider, get_voice_provider
 
@@ -67,6 +69,9 @@ class ActiveSessionRegistry:
     def unregister(self, call_id: str) -> None:
         self._bridges.pop(call_id, None)
 
+    def get(self, call_id: str) -> "LiveCallBridge | None":
+        return self._bridges.get(call_id)
+
     def active_call_ids(self) -> list[str]:
         return list(self._bridges.keys())
 
@@ -108,6 +113,73 @@ class LiveCallBridge:
         self._ws_send_lock = asyncio.Lock()
         self._gemini_send_lock = asyncio.Lock()
         self._in_tool_execution = False
+        self._handoff_bridged = False
+        self._handoff_event = asyncio.Event()
+        self._manager_ws: WebSocket | None = None
+        self._manager_stream_sid: str | None = None
+
+    async def attach_manager_bridge(self, manager_ws: WebSocket, stream_sid: str) -> None:
+        """Bridge the active customer WebSocket audio directly to Twilio Media Stream and exit Gemini."""
+        self._manager_ws = manager_ws
+        self._manager_stream_sid = stream_sid
+        self._handoff_bridged = True
+        self._handoff_event.set()
+        with SessionLocal() as db:
+            entry_out = self._record_transcript(
+                db,
+                "system",
+                "Manager answered and accepted transfer. Sam exited; customer and manager are connected directly.",
+            )
+        await self.send_json_safe({"type": "transcript", "entry": entry_out})
+        await self.send_json_safe(
+            {
+                "type": "handoff_connected",
+                "message": "Connected directly with our manager. Sam has left the call.",
+            }
+        )
+        await self.send_json_safe({"type": "aria_state", "state": "speaking"})
+
+    async def forward_manager_mulaw_to_customer(self, mulaw_bytes: bytes) -> None:
+        """Decode manager mu-law 8kHz audio to 24kHz PCM16 for customer browser playback."""
+        if self.closed or not self._handoff_bridged or not mulaw_bytes:
+            return
+        pcm24k = mulaw_8k_to_pcm16_24k(mulaw_bytes)
+        if pcm24k:
+            await self.send_bytes_safe(pcm24k)
+
+    async def detach_manager_bridge(self, reason: str = "Manager call ended") -> None:
+        """Cleanly close the customer call after a bridged manager session finishes."""
+        self._manager_ws = None
+        self._manager_stream_sid = None
+        await self.send_json_safe({"type": "call_ended", "reason": reason})
+        self.closed = True
+
+    async def notify_handoff_failed(self, reason: str) -> None:
+        """Notify customer UI and ask Sam to deliver the manager-unavailable fallback cleanly."""
+        if self.closed or self._handoff_bridged:
+            return
+        await self._emit_diag("manager_handoff_failed", reason)
+        await self.send_json_safe({"type": "handoff_failed", "reason": reason})
+        if self.session is not None:
+            try:
+                async with self._gemini_send_lock:
+                    await self.session.send_client_content(
+                        turns=types.Content(
+                            role="user",
+                            parts=[
+                                types.Part(
+                                    text=(
+                                        f"[SYSTEM: Manager call could not connect ({reason}). "
+                                        'Speak naturally to the customer and say: "I\'m sorry, our manager is unavailable right now. '
+                                        'I can record your request so our team can contact you."]'
+                                    )
+                                )
+                            ],
+                        ),
+                        turn_complete=True,
+                    )
+            except Exception as exc:
+                logger.warning("[call=%s] Failed pushing handoff fallback to Gemini: %s", self.call_id, exc)
 
     async def send_json_safe(self, payload: dict[str, Any]) -> None:
         if self.closed:
@@ -189,6 +261,7 @@ class LiveCallBridge:
                     call_language=voice_settings.language_mode,
                     customer_name=call.customer_name,
                     initial_order_id=call.order_id,
+                    call_session_id=self.call_id,
                 )
             else:
                 new_instruction = PolicyEngine.build_system_instruction(voice_settings=voice_settings)
@@ -270,6 +343,7 @@ class LiveCallBridge:
                 call_language=call.language,
                 customer_name=call.customer_name,
                 initial_order_id=call.order_id,
+                call_session_id=self.call_id,
             )
 
         await self.send_json_safe(
@@ -372,10 +446,10 @@ class LiveCallBridge:
                     )
                 await self._emit_diag("greeting_prompt_sent", "waiting for greeting turn")
 
-                tasks = {
-                    asyncio.create_task(self._forward_client_to_gemini(), name="client_to_gemini"),
-                    asyncio.create_task(self._forward_gemini_to_client(), name="gemini_to_client"),
-                }
+                client_task = asyncio.create_task(self._forward_client_to_gemini(), name="client_to_gemini")
+                gemini_task = asyncio.create_task(self._forward_gemini_to_client(), name="gemini_to_client")
+                handoff_task = asyncio.create_task(self._handoff_event.wait(), name="handoff_bridged")
+                tasks = {client_task, gemini_task, handoff_task}
                 if settings.silence_auto_end_enabled:
                     tasks.add(asyncio.create_task(self._silence_watchdog(), name="silence_watchdog"))
 
@@ -383,36 +457,51 @@ class LiveCallBridge:
                     tasks,
                     return_when=asyncio.FIRST_COMPLETED,
                 )
-                for finished in done:
-                    exc = finished.exception() if not finished.cancelled() else None
-                    logger.info(
-                        "[call=%s] Task %s finished first (exc=%r)",
-                        self.call_id,
-                        finished.get_name(),
-                        exc,
-                    )
-                    if exc is not None:
-                        logger.error(
-                            "[call=%s] Task %s raised exception (model=%s, pending_tool_call=%s)",
+
+                if self._handoff_bridged and handoff_task in done:
+                    logger.info("[call=%s] Manager bridge established; Sam exiting Gemini session", self.call_id)
+                    for task in pending:
+                        if task is not client_task:
+                            task.cancel()
+                else:
+                    for finished in done:
+                        exc = finished.exception() if not finished.cancelled() else None
+                        logger.info(
+                            "[call=%s] Task %s finished first (exc=%r)",
                             self.call_id,
                             finished.get_name(),
-                            provider_status.model,
-                            self._in_tool_execution,
-                            exc_info=exc,
+                            exc,
                         )
-                        await self._emit_diag(
-                            "provider_exception",
-                            f"{finished.get_name()} (pending_tool={self._in_tool_execution}): {exc}",
-                        )
-                        await self.send_json_safe(
-                            {
-                                "type": "error",
-                                "code": "GEMINI_LIVE_ERROR",
-                                "detail": f"Voice session interrupted ({finished.get_name()}): {exc}",
-                            }
-                        )
-                for task in pending:
-                    task.cancel()
+                        if exc is not None:
+                            logger.error(
+                                "[call=%s] Task %s raised exception (model=%s, pending_tool_call=%s)",
+                                self.call_id,
+                                finished.get_name(),
+                                provider_status.model,
+                                self._in_tool_execution,
+                                exc_info=exc,
+                            )
+                            await self._emit_diag(
+                                "provider_exception",
+                                f"{finished.get_name()} (pending_tool={self._in_tool_execution}): {exc}",
+                            )
+                            await self.send_json_safe(
+                                {
+                                    "type": "error",
+                                    "code": "GEMINI_LIVE_ERROR",
+                                    "detail": f"Voice session interrupted ({finished.get_name()}): {exc}",
+                                }
+                            )
+                    for task in pending:
+                        task.cancel()
+
+            # Outside `async with client.aio.live.connect`: Sam has exited cleanly.
+            # Keep the customer<->manager audio bridge alive until either party disconnects.
+            if self._handoff_bridged and not self.closed:
+                try:
+                    await client_task
+                except asyncio.CancelledError:
+                    pass
 
         except Exception as exc:
             logger.exception(
@@ -492,6 +581,22 @@ class LiveCallBridge:
                         self._last_activity_monotonic = now_m
                         self._last_customer_activity_monotonic = now_m
                         self._silence_checkin_sent = False
+                    if self._handoff_bridged and self._manager_ws is not None and self._manager_stream_sid:
+                        mulaw_bytes = pcm16_16k_to_mulaw_8k(pcm_bytes)
+                        if mulaw_bytes:
+                            try:
+                                await self._manager_ws.send_json(
+                                    {
+                                        "event": "media",
+                                        "streamSid": self._manager_stream_sid,
+                                        "media": {
+                                            "payload": base64.b64encode(mulaw_bytes).decode("ascii")
+                                        },
+                                    }
+                                )
+                            except Exception as exc:
+                                logger.warning("[call=%s] Failed forwarding audio to Twilio manager stream: %s", self.call_id, exc)
+                        continue
                     if self._in_tool_execution:
                         # Avoid interleaving realtime audio while a tool_call -> tool_response handshake is in flight
                         continue
@@ -515,11 +620,15 @@ class LiveCallBridge:
                     payload = json.loads(text_data)
                     msg_type = payload.get("type")
                     if msg_type == "audio_end":
+                        if self._handoff_bridged:
+                            continue
                         self._last_user_speech_end_monotonic = time.monotonic()
                         self._awaiting_first_audio_chunk = True
                         async with self._gemini_send_lock:
                             await self.session.send_realtime_input(audio_stream_end=True)
                     elif msg_type == "text_input" and payload.get("text"):
+                        if self._handoff_bridged:
+                            continue
                         now_m = time.monotonic()
                         self._last_activity_monotonic = now_m
                         self._last_customer_activity_monotonic = now_m
@@ -549,11 +658,11 @@ class LiveCallBridge:
     async def _forward_gemini_to_client(self) -> None:
         # IMPORTANT: google-genai's session.receive() yields messages for ONE model turn
         # and breaks when turn_complete=True. Keep looping across turns until call ends!
-        while not self.closed:
+        while not self.closed and not self._handoff_bridged:
             received_any = False
             async for message in self.session.receive():
                 received_any = True
-                if self.closed:
+                if self.closed or self._handoff_bridged:
                     break
 
                 self._last_activity_monotonic = time.monotonic()
@@ -621,7 +730,7 @@ class LiveCallBridge:
                                 }
                             )
 
-                            if fc.name == "transfer_to_human" and result.get("handoff"):
+                            if fc.name in ("transfer_to_human", "request_manager_handoff") and result.get("handoff"):
                                 await self.send_json_safe({"type": "handoff", "details": result["handoff"]})
 
                             function_responses.append(

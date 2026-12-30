@@ -9,6 +9,11 @@ export interface HealthResponse {
     mode: 'supabase' | 'sqlite_fallback' | string;
     detail: string;
   };
+  telephony?: {
+    provider: string;
+    configured: boolean;
+    detail: string;
+  };
   active_sessions?: number;
   silence_watchdog?: {
     enabled: boolean;
@@ -124,6 +129,34 @@ export interface ManagerMeResponse {
   authenticated: boolean;
   manager: ManagerProfile;
   storage_mode: 'supabase' | 'sqlite' | string;
+}
+
+export interface ManagerEscalation {
+  id: string;
+  customer_name: string | null;
+  customer_phone: string | null;
+  order_number: string | null;
+  issue_summary: string;
+  escalation_reason: string;
+  customer_consent: boolean;
+  status: 'Pending' | 'Calling' | 'Connected' | 'Failed' | 'Resolved' | string;
+  manager_phone: string;
+  call_session_id: string;
+  telephony_call_sid: string | null;
+  call_outcome: string | null;
+  resolution_notes: string | null;
+  connected_at: string | null;
+  ended_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ManagerEscalationPhoneConfig {
+  manager_phone: string;
+  handoff_enabled: boolean;
+  twilio_configured: boolean;
+  call_timeout_seconds?: number;
+  updated_at?: string;
 }
 
 export interface OrderPolicyEvaluation {

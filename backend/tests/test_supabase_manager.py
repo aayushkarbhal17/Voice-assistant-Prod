@@ -87,7 +87,7 @@ class FakeSupabaseTableQuery:
                 record = dict(item)
                 record.setdefault("id", str(uuid.uuid4()))
                 record.setdefault("created_at", now_iso)
-                if self.table_name == "orders":
+                if self.table_name in ("orders", "manager_escalations"):
                     record.setdefault("updated_at", now_iso)
                 rows.append(record)
                 inserted.append(dict(record))
@@ -98,7 +98,7 @@ class FakeSupabaseTableQuery:
             for row in rows:
                 if self._matches(row):
                     row.update(dict(self._payload))
-                    if self.table_name == "orders":
+                    if self.table_name in ("orders", "manager_escalations"):
                         row["updated_at"] = now_iso
                     updated.append(dict(row))
             return FakeSupabaseResponse(updated)
@@ -338,6 +338,7 @@ def test_manager_order_lifecycle_audit_and_sam_supabase_tools():
             "cancel_order",
             "update_customer_information",
             "transfer_to_human",
+            "request_manager_handoff",
         }
 
         # 4. End-to-End Sam Voice Tool Integration against the Manager-created Supabase order
@@ -514,7 +515,10 @@ def test_manager_order_lifecycle_audit_and_sam_supabase_tools():
 
 def test_hs256_jwt_fallback_auth_checks():
     prev_secret = settings.supabase_jwt_secret
+    prev_url, prev_key = settings.supabase_url, settings.supabase_service_role_key
     settings.supabase_jwt_secret = "unit-test-super-secret-jwt-key-32bytes"
+    settings.supabase_url = ""
+    settings.supabase_service_role_key = ""
     supabase_service.set_client_override(None)
     client, _, _ = _setup_test_app_with_supabase()
     # Force fallback SQLite + local HS256 JWT mode
@@ -541,3 +545,5 @@ def test_hs256_jwt_fallback_auth_checks():
         assert ok.json()["manager"]["email"] == "ops@aura.com"
     finally:
         settings.supabase_jwt_secret = prev_secret
+        settings.supabase_url = prev_url
+        settings.supabase_service_role_key = prev_key

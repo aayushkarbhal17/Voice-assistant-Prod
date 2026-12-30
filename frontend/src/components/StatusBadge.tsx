@@ -4,6 +4,9 @@ interface StatusBadgeProps {
 
 const STYLE_MAP: Record<string, string> = {
   Pending: 'bg-[#F1EDE5] text-[#24221F] border-[#D7C7B5]',
+  Calling: 'bg-[#A34B3D]/15 text-[#A34B3D] border-[#A34B3D]/40',
+  Connected: 'bg-[#24221F] text-[#F1EDE5] border-[#24221F]',
+  Resolved: 'bg-[#24221F] text-[#F1EDE5] border-[#24221F]',
   Confirmed: 'bg-[#D7C7B5]/45 text-[#24221F] border-[#24221F]/35',
   Delivered: 'bg-[#24221F] text-[#F1EDE5] border-[#24221F]',
   'Out for Delivery': 'bg-[#A34B3D]/10 text-[#A34B3D] border-[#A34B3D]/35',

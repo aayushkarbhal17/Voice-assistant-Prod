@@ -3,16 +3,23 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
+from app.core.config import settings
 from app.core.database import get_db, run_safe_migrations
 from app.main import app
 from app.models.call import Call, TranscriptEntry
-from app.services import order_service, quality_service, seed_service, settings_service
+from app.services import order_service, quality_service, seed_service, settings_service, supabase_service
 from app.services.live_session_manager import _infer_language_from_text, _pcm16_rms
 from app.services.policy_engine import PolicyEngine
 from app.services.tool_service import ToolCallingService
 
 
 def create_test_env():
+    # Ensure Phase 1-3 offline SQLite unit tests stay isolated from developer .env Supabase keys
+    supabase_service.set_client_override(None)
+    settings.supabase_url = ""
+    settings.supabase_anon_key = ""
+    settings.supabase_service_role_key = ""
+
     engine = create_engine(
         "sqlite://",
         connect_args={"check_same_thread": False},

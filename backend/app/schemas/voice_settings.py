@@ -53,6 +53,10 @@ class VoicePreviewRequest(BaseModel):
     language_mode: LanguageModeOption = "en"
 
 
+class ManagerPhoneUpdate(BaseModel):
+    manager_phone: str = Field(min_length=10, max_length=24)
+
+
 class VoiceCatalogItem(BaseModel):
     id: VoiceOption
     label: str

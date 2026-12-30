@@ -62,6 +62,7 @@ def run_safe_migrations(target_engine: Engine = engine) -> None:
         {
             "language_mode": "VARCHAR(24) NOT NULL DEFAULT 'auto'",
             "reply_length": "VARCHAR(24) NOT NULL DEFAULT 'short'",
+            "manager_phone": "VARCHAR(32) NOT NULL DEFAULT '9892409460'",
         },
     )
 

@@ -28,6 +28,15 @@ def health_check(db: Session = Depends(get_db)) -> dict:
             "mode": "supabase" if supabase_service.is_enabled() else "sqlite_fallback",
             "detail": sb_detail,
         },
+        "telephony": {
+            "provider": "twilio",
+            "configured": settings.twilio_configured,
+            "detail": (
+                "Twilio Voice live outbound manager bridge ready."
+                if settings.twilio_configured
+                else "Twilio Voice credentials or PUBLIC_WEBHOOK_BASE_URL not configured."
+            ),
+        },
         "active_sessions": len(session_registry.active_call_ids()),
         "silence_watchdog": {
             "enabled": settings.silence_auto_end_enabled,

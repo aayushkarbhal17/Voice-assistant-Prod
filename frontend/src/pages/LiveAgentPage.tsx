@@ -1,15 +1,22 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Radio, RefreshCw, ArrowRight, Wrench } from 'lucide-react';
+import { Radio, RefreshCw, ArrowRight, Wrench, PhoneForwarded, CheckCircle2 } from 'lucide-react';
 import { api } from '../api/client';
-import type { CallDetail, CallRecord, HealthResponse } from '../types/api';
+import type { CallDetail, CallRecord, HealthResponse, ManagerEscalation } from '../types/api';
 import { StatusBadge } from '../components/StatusBadge';
+import { useManagerAuth } from '../context/ManagerAuthContext';
+import { supabase } from '../lib/supabaseClient';
 
 export function LiveAgentPage() {
+  const { authenticated } = useManagerAuth();
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [activeCalls, setActiveCalls] = useState<CallRecord[]>([]);
+  const [escalations, setEscalations] = useState<ManagerEscalation[]>([]);
+  const [escalationFilter, setEscalationFilter] = useState<string>('All');
   const [selectedDetail, setSelectedDetail] = useState<CallDetail | null>(null);
   const [loading, setLoading] = useState(true);
+  const [resolvingId, setResolvingId] = useState<string | null>(null);
+  const [escalationError, setEscalationError] = useState<string | null>(null);
 
   const refresh = useCallback(async () => {
     try {
@@ -22,16 +29,51 @@ export function LiveAgentPage() {
       } else {
         setSelectedDetail(null);
       }
+      if (authenticated) {
+        try {
+          const escRows = await api.listManagerEscalations(escalationFilter);
+          setEscalations(escRows);
+          setEscalationError(null);
+        } catch (err: unknown) {
+          setEscalationError(err instanceof Error ? err.message : 'Unable to load escalations.');
+        }
+      }
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [authenticated, escalationFilter]);
 
   useEffect(() => {
-    refresh();
-    const id = window.setInterval(refresh, 4000);
+    void refresh();
+    const id = window.setInterval(() => void refresh(), 4000);
     return () => window.clearInterval(id);
   }, [refresh]);
+
+  useEffect(() => {
+    const sb = supabase;
+    if (!sb || !authenticated) return;
+    const channel = sb
+      .channel('manager-escalations-live')
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'manager_escalations' }, () => {
+        void refresh();
+      })
+      .subscribe();
+    return () => {
+      void sb.removeChannel(channel);
+    };
+  }, [authenticated, refresh]);
+
+  const handleResolveEscalation = async (escalationId: string) => {
+    setResolvingId(escalationId);
+    try {
+      await api.resolveManagerEscalation(escalationId, 'Handled by support manager');
+      await refresh();
+    } catch (err: unknown) {
+      setEscalationError(err instanceof Error ? err.message : 'Failed to resolve escalation.');
+    } finally {
+      setResolvingId(null);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -172,6 +214,106 @@ export function LiveAgentPage() {
           </div>
         </div>
       )}
+
+      {/* Live Manager Escalations & History */}
+      <section className="border border-[#D7C7B5] bg-[#FFFFFF] p-6 space-y-4">
+        <div className="flex flex-col gap-3 border-b border-[#D7C7B5] pb-4 sm:flex-row sm:items-center sm:justify-between">
+          <div>
+            <div className="flex items-center gap-2">
+              <PhoneForwarded className="h-4 w-4 text-[#A34B3D]" />
+              <h2 className="font-serif text-xl font-semibold text-[#24221F]">
+                Live Manager Escalations & Handoff History
+              </h2>
+            </div>
+            <p className="mt-1 text-xs text-[#9A9A8A]">
+              Live telephony status (Twilio: {health?.telephony?.configured ? 'Configured' : 'Not Configured'}). Dashboard alerts are separate from real outbound call outcomes.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5">
+            {['All', 'Pending', 'Calling', 'Connected', 'Failed', 'Resolved'].map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setEscalationFilter(st)}
+                className={`border px-2.5 py-1 text-[11px] font-medium ${
+                  escalationFilter === st
+                    ? 'border-[#24221F] bg-[#24221F] text-[#F1EDE5]'
+                    : 'border-[#D7C7B5] bg-[#FFFFFF] text-[#24221F] hover:border-[#24221F]'
+                }`}
+              >
+                {st}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {escalationError && (
+          <div className="border border-[#A34B3D] bg-[#A34B3D]/10 px-3.5 py-2 text-xs text-[#A34B3D]">
+            {escalationError}
+          </div>
+        )}
+
+        {!authenticated ? (
+          <p className="text-xs text-[#9A9A8A]">
+            Sign in as an authorized manager to inspect live manager handoff requests and phone call outcomes.
+          </p>
+        ) : escalations.length === 0 ? (
+          <p className="text-xs text-[#9A9A8A]">No manager escalation requests recorded yet.</p>
+        ) : (
+          <div className="space-y-3">
+            {escalations.map((esc) => (
+              <div
+                key={esc.id}
+                className="border border-[#D7C7B5] bg-[#F1EDE5]/35 p-4 flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between"
+              >
+                <div className="space-y-1.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge value={esc.status} />
+                    <span className="font-mono text-[11px] font-semibold text-[#24221F]">
+                      {esc.call_session_id}
+                    </span>
+                    {esc.order_number && (
+                      <Link
+                        to={`/dashboard/orders?selected=${encodeURIComponent(esc.order_number)}`}
+                        className="border border-[#D7C7B5] bg-[#FFFFFF] px-2 py-0.5 font-mono text-[10px] text-[#A34B3D] hover:underline"
+                      >
+                        {esc.order_number}
+                      </Link>
+                    )}
+                    <span className="font-mono text-[10px] text-[#9A9A8A]">
+                      {new Date(esc.created_at).toLocaleString()}
+                    </span>
+                  </div>
+
+                  <p className="font-medium text-[#24221F]">
+                    {esc.customer_name || 'Unverified Customer'}
+                    {esc.customer_phone ? ` • ${esc.customer_phone}` : ''}
+                  </p>
+                  <p className="text-[#24221F]/90">{esc.issue_summary}</p>
+                  <p className="font-mono text-[11px] text-[#9A9A8A]">
+                    Reason: {esc.escalation_reason} • Consent: {esc.customer_consent ? 'Yes' : 'No'}
+                    {esc.call_outcome ? ` • Telephony: ${esc.call_outcome}` : ''}
+                    {esc.telephony_call_sid ? ` (${esc.telephony_call_sid})` : ''}
+                  </p>
+                </div>
+
+                {esc.status !== 'Resolved' && (
+                  <button
+                    type="button"
+                    disabled={resolvingId === esc.id}
+                    onClick={() => void handleResolveEscalation(esc.id)}
+                    className="inline-flex shrink-0 items-center gap-1.5 border border-[#24221F] bg-[#FFFFFF] px-3 py-1.5 text-[11px] font-medium text-[#24221F] hover:bg-[#24221F] hover:text-[#F1EDE5] disabled:opacity-50"
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    {resolvingId === esc.id ? 'Resolving...' : 'Mark Resolved'}
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

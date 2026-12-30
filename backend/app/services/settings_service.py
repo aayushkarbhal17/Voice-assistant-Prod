@@ -1,6 +1,8 @@
 from datetime import datetime, timezone
+import re
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.models.voice_settings import VoiceSettings
 from app.schemas.voice_settings import VoiceCatalogItem, VoiceSettingsUpdate
 
@@ -124,6 +126,37 @@ def update_voice_settings(db: Session, payload: VoiceSettingsUpdate) -> VoiceSet
     return config
 
 
+def normalize_manager_phone(raw_phone: str) -> str:
+    cleaned = re.sub(r"[\s\-()]+", "", (raw_phone or "").strip())
+    digits = re.sub(r"\D", "", cleaned)
+    if len(digits) < 10 or len(digits) > 15:
+        raise ValueError("Manager phone number must contain 10 to 15 digits.")
+    if cleaned.startswith("+"):
+        return f"+{digits}"
+    return digits
+
+
+def to_e164_phone(raw_phone: str) -> str:
+    cleaned = re.sub(r"[\s\-()]+", "", (raw_phone or "").strip())
+    digits = re.sub(r"\D", "", cleaned)
+    if cleaned.startswith("+") and len(digits) >= 10:
+        return f"+{digits}"
+    if len(digits) == 10:
+        return f"+91{digits}"
+    if len(digits) > 10:
+        return f"+{digits}"
+    raise ValueError("Cannot convert incomplete phone number to E.164 format.")
+
+
+def update_manager_phone(db: Session, manager_phone: str) -> VoiceSettings:
+    config = get_voice_settings(db)
+    config.manager_phone = normalize_manager_phone(manager_phone)
+    config.updated_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(config)
+    return config
+
+
 def reset_voice_settings(db: Session) -> VoiceSettings:
     config = get_voice_settings(db)
     config.agent_name = "Sam"
@@ -139,6 +172,7 @@ def reset_voice_settings(db: Session) -> VoiceSettings:
     config.greeting_message = DEFAULT_GREETING_MESSAGE
     config.custom_instructions = ""
     config.handoff_enabled = True
+    config.manager_phone = settings.default_manager_phone
     config.max_call_duration_seconds = 600
     config.updated_at = datetime.now(timezone.utc)
     db.commit()

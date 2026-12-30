@@ -38,6 +38,14 @@ class Settings(BaseSettings):
     silence_checkin_seconds: int = 15
     silence_end_seconds: int = 30
 
+    # Live Human Handoff / Telephony (Twilio Voice — strictly backend-only)
+    default_manager_phone: str = "9892409460"
+    manager_call_timeout_seconds: int = 25
+    twilio_account_sid: str = ""
+    twilio_auth_token: str = ""
+    twilio_from_number: str = ""
+    public_webhook_base_url: str = ""
+
     model_config = SettingsConfigDict(
         env_file=[str(ROOT_DIR / ".env"), str(BACKEND_DIR / ".env")],
         env_file_encoding="utf-8",
@@ -70,6 +78,19 @@ class Settings(BaseSettings):
     @property
     def supabase_auth_configured(self) -> bool:
         return bool(self.supabase_url.strip() and (self.supabase_anon_key.strip() or self.supabase_service_role_key.strip()))
+
+    @property
+    def resolved_public_webhook_base_url(self) -> str:
+        return self.public_webhook_base_url.strip().rstrip("/")
+
+    @property
+    def twilio_configured(self) -> bool:
+        return bool(
+            self.twilio_account_sid.strip()
+            and self.twilio_auth_token.strip()
+            and self.twilio_from_number.strip()
+            and self.resolved_public_webhook_base_url
+        )
 
 
 settings = Settings()

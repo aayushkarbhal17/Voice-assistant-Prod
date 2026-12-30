@@ -1,11 +1,16 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { RotateCcw, ShieldCheck, Cpu, Sliders, ArrowRight } from 'lucide-react';
+import { RotateCcw, ShieldCheck, Cpu, Sliders, ArrowRight, PhoneForwarded } from 'lucide-react';
 import { api } from '../api/client';
-import type { HealthResponse } from '../types/api';
+import { useManagerAuth } from '../context/ManagerAuthContext';
+import type { HealthResponse, ManagerEscalationPhoneConfig } from '../types/api';
 
 export function SettingsPage() {
+  const { authenticated } = useManagerAuth();
   const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [escalationCfg, setEscalationCfg] = useState<ManagerEscalationPhoneConfig | null>(null);
+  const [managerPhoneInput, setManagerPhoneInput] = useState('');
+  const [savingPhone, setSavingPhone] = useState(false);
   const [loading, setLoading] = useState(true);
   const [resetting, setResetting] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
@@ -13,9 +18,17 @@ export function SettingsPage() {
 
   const loadHealth = () => {
     setLoading(true);
-    api
-      .getHealth()
-      .then(setHealth)
+    Promise.all([
+      api.getHealth(),
+      authenticated ? api.getManagerEscalationPhone().catch(() => null) : Promise.resolve(null),
+    ])
+      .then(([h, esc]) => {
+        setHealth(h);
+        if (esc) {
+          setEscalationCfg(esc);
+          setManagerPhoneInput(esc.manager_phone);
+        }
+      })
       .catch((err: unknown) =>
         setError(err instanceof Error ? err.message : 'Failed to fetch system settings.'),
       )
@@ -24,7 +37,23 @@ export function SettingsPage() {
 
   useEffect(() => {
     loadHealth();
-  }, []);
+  }, [authenticated]);
+
+  const handleSaveManagerPhone = async () => {
+    setSavingPhone(true);
+    setBanner(null);
+    setError(null);
+    try {
+      const updated = await api.updateManagerEscalationPhone(managerPhoneInput);
+      setEscalationCfg(updated);
+      setManagerPhoneInput(updated.manager_phone);
+      setBanner(`Escalation manager phone updated to ${updated.manager_phone}.`);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : 'Failed to update manager phone number.');
+    } finally {
+      setSavingPhone(false);
+    }
+  };
 
   const handleResetDemo = async () => {
     setResetting(true);
@@ -136,6 +165,12 @@ export function SettingsPage() {
                     : 'Disabled'}
                 </dd>
               </div>
+              <div className="flex justify-between border-b border-[#D7C7B5]/60 pb-2">
+                <dt className="text-[#9A9A8A]">Outbound Telephony</dt>
+                <dd className="font-mono text-[#24221F]">
+                  {health?.telephony?.configured ? 'Twilio Voice (Ready)' : 'Twilio (Not Configured)'}
+                </dd>
+              </div>
               <div className="flex justify-between">
                 <dt className="text-[#9A9A8A]">API Key Security</dt>
                 <dd className="text-[#24221F]">Backend `.env` only</dd>
@@ -145,6 +180,42 @@ export function SettingsPage() {
             <p className="border-t border-[#D7C7B5] pt-3 text-xs text-[#9A9A8A]">
               {health?.voice_provider.detail}
             </p>
+
+            {/* Manager Escalation Phone Configuration (Authorized Manager Only) */}
+            <div className="border-t border-[#D7C7B5] pt-4 space-y-2.5">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-[#24221F]">
+                <PhoneForwarded className="h-3.5 w-3.5 text-[#A34B3D]" />
+                Manager Handoff Phone
+              </div>
+              {authenticated && escalationCfg ? (
+                <>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={managerPhoneInput}
+                      onChange={(e) => setManagerPhoneInput(e.target.value)}
+                      placeholder="10-digit or E.164 phone"
+                      className="flex-1 border border-[#D7C7B5] bg-[#F1EDE5]/50 px-3 py-1.5 font-mono text-xs text-[#24221F] outline-none focus:border-[#24221F]"
+                    />
+                    <button
+                      type="button"
+                      disabled={savingPhone}
+                      onClick={() => void handleSaveManagerPhone()}
+                      className="bg-[#24221F] px-3 py-1.5 text-[11px] font-medium text-[#F1EDE5] hover:bg-[#A34B3D] disabled:opacity-50"
+                    >
+                      {savingPhone ? 'Saving...' : 'Save'}
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-[#9A9A8A]">
+                    Used exclusively by backend handoff tools. Never exposed to customers.
+                  </p>
+                </>
+              ) : (
+                <p className="text-[11px] text-[#9A9A8A]">
+                  Sign in as an authorized manager to view or update the escalation destination phone.
+                </p>
+              )}
+            </div>
           </section>
 
           <section className="lg:col-span-7 border border-[#D7C7B5] bg-[#FFFFFF] p-6 space-y-4">

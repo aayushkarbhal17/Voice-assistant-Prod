@@ -1,8 +1,11 @@
+from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.core.auth import ManagerPrincipal, require_manager
+from app.core.config import settings
 from app.core.database import get_db
+from app.schemas.escalation import EscalationResolveRequest, ManagerEscalationOut
 from app.schemas.order import (
     OrderAuditLogOut,
     OrderCancelRequest,
@@ -13,7 +16,9 @@ from app.schemas.order import (
     OrderStatusUpdateRequest,
     OrderUpdateRequest,
 )
-from app.services import order_service, supabase_service
+from app.schemas.voice_settings import ManagerPhoneUpdate
+from app.services import escalation_service, order_service, settings_service, supabase_service
+from app.services.escalation_service import EscalationNotFoundError
 from app.services.order_service import OrderNotFoundError, OrderValidationError
 from app.services.policy_engine import PolicyEngine
 
@@ -184,3 +189,86 @@ def manager_get_audit_logs(
     except OrderNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     return order_service.list_audit_logs(db, order.order_id)
+
+
+# ----------------------------------------------------------------------------
+# Live Manager Escalations & Telephony Configuration (Manager-Protected)
+# ----------------------------------------------------------------------------
+
+
+@router.get("/escalations", response_model=list[ManagerEscalationOut])
+def manager_list_escalations(
+    status_filter: str | None = Query(default=None, alias="status"),
+    limit: int = Query(default=50, ge=1, le=200),
+    _: ManagerPrincipal = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> list[ManagerEscalationOut]:
+    return escalation_service.list_escalations(db, status=status_filter, limit=limit)
+
+
+@router.get("/escalations/{escalation_id}", response_model=ManagerEscalationOut)
+def manager_get_escalation(
+    escalation_id: str,
+    _: ManagerPrincipal = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> ManagerEscalationOut:
+    try:
+        return escalation_service.get_escalation(db, escalation_id)
+    except EscalationNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.post("/escalations/{escalation_id}/resolve", response_model=ManagerEscalationOut)
+def manager_resolve_escalation(
+    escalation_id: str,
+    payload: EscalationResolveRequest,
+    manager: ManagerPrincipal = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> ManagerEscalationOut:
+    try:
+        esc = escalation_service.get_escalation(db, escalation_id)
+    except EscalationNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    note = payload.resolution_notes.strip() if payload.resolution_notes else None
+    actor_note = f"Resolved by {manager.email}" + (f": {note}" if note else "")
+    return escalation_service.update_escalation(
+        db,
+        esc.id,
+        status="Resolved",
+        resolution_notes=actor_note,
+        ended_at=esc.ended_at or datetime.now(timezone.utc),
+    )
+
+
+@router.get("/settings/escalation-phone")
+def get_manager_escalation_phone(
+    _: ManagerPrincipal = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> dict:
+    cfg = settings_service.get_voice_settings(db)
+    return {
+        "manager_phone": cfg.manager_phone,
+        "handoff_enabled": cfg.handoff_enabled,
+        "twilio_configured": settings.twilio_configured,
+        "call_timeout_seconds": settings.manager_call_timeout_seconds,
+    }
+
+
+@router.put("/settings/escalation-phone")
+def update_manager_escalation_phone(
+    payload: ManagerPhoneUpdate,
+    _: ManagerPrincipal = Depends(require_manager),
+    db: Session = Depends(get_db),
+) -> dict:
+    try:
+        cfg = settings_service.update_manager_phone(db, payload.manager_phone)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+
+    return {
+        "manager_phone": cfg.manager_phone,
+        "handoff_enabled": cfg.handoff_enabled,
+        "twilio_configured": settings.twilio_configured,
+        "updated_at": cfg.updated_at.isoformat(),
+    }

@@ -34,6 +34,7 @@ class VoiceSettings(Base):
     )
     custom_instructions: Mapped[str] = mapped_column(Text, nullable=False, default="")
     handoff_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    manager_phone: Mapped[str] = mapped_column(String(32), nullable=False, default="9892409460")
     max_call_duration_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=600)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utc_now, onupdate=utc_now

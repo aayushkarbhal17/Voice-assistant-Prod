@@ -5,6 +5,8 @@ import type {
   DashboardMetrics,
   HealthResponse,
   LanguageModeOption,
+  ManagerEscalation,
+  ManagerEscalationPhoneConfig,
   ManagerMeResponse,
   Order,
   OrderAuditLog,
@@ -124,6 +126,29 @@ export const api = {
 
   getManagerOrderAuditLogs: (orderRef: string) =>
     request<OrderAuditLog[]>(`/manager/orders/${encodeURIComponent(orderRef)}/audit-logs`),
+
+  listManagerEscalations: (status?: string) => {
+    const qs = status && status !== 'All' ? `?status=${encodeURIComponent(status)}` : '';
+    return request<ManagerEscalation[]>(`/manager/escalations${qs}`);
+  },
+
+  resolveManagerEscalation: (escalationId: string, resolution_notes?: string) =>
+    request<ManagerEscalation>(
+      `/manager/escalations/${encodeURIComponent(escalationId)}/resolve`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ resolution_notes }),
+      },
+    ),
+
+  getManagerEscalationPhone: () =>
+    request<ManagerEscalationPhoneConfig>('/manager/settings/escalation-phone'),
+
+  updateManagerEscalationPhone: (manager_phone: string) =>
+    request<ManagerEscalationPhoneConfig>('/manager/settings/escalation-phone', {
+      method: 'PUT',
+      body: JSON.stringify({ manager_phone }),
+    }),
 
   resetDemoData: () =>
     request<ResetDemoResponse>('/demo/reset', {
