@@ -66,6 +66,7 @@ async def twilio_answer_webhook(
     _: dict[str, str] = Depends(_validate_twilio_webhook),
     db: Session = Depends(get_db),
 ) -> Response:
+    logger.info("[handoff escalation=%s] stage=manager_answered_webhook", escalation_id)
     try:
         esc = escalation_service.get_escalation(db, escalation_id)
     except EscalationNotFoundError:
@@ -108,6 +109,7 @@ async def twilio_accept_webhook(
     db: Session = Depends(get_db),
 ) -> Response:
     digits = params.get("Digits", "").strip()
+    logger.info("[handoff escalation=%s] stage=manager_accept_gather digits=%s", escalation_id, digits or "-")
     try:
         esc = escalation_service.get_escalation(db, escalation_id)
     except EscalationNotFoundError:
@@ -189,6 +191,12 @@ async def twilio_status_webhook(
         return {"ok": True, "status": esc.status}
 
     if call_status in ("busy", "no-answer", "failed", "canceled"):
+        logger.warning(
+            "[handoff escalation=%s] stage=manager_did_not_answer call_status=%s call_sid=%s",
+            escalation_id,
+            call_status,
+            call_sid or "-",
+        )
         if esc.status not in ("Failed", "Resolved"):
             escalation_service.update_escalation(
                 db,
@@ -241,7 +249,21 @@ async def twilio_media_stream_ws(websocket: WebSocket, escalation_id: str) -> No
             return
 
     bridge = session_registry.get(esc.call_session_id)
+    logger.info(
+        "[handoff escalation=%s] stage=bridge_attempted call_session_id=%s bridge_found=%s",
+        escalation_id,
+        esc.call_session_id,
+        bool(bridge and not bridge.closed),
+    )
     if bridge is None or bridge.closed:
+        with SessionLocal() as db_upd:
+            escalation_service.update_escalation(
+                db_upd,
+                escalation_id,
+                status="Failed",
+                call_outcome="customer_bridge_unavailable",
+                ended_at=datetime.now(timezone.utc),
+            )
         await websocket.close(code=1008)
         return
 
@@ -254,6 +276,12 @@ async def twilio_media_stream_ws(websocket: WebSocket, escalation_id: str) -> No
 
             if event == "start":
                 stream_sid = str((msg.get("start") or {}).get("streamSid") or msg.get("streamSid") or "")
+                logger.info(
+                    "[handoff escalation=%s] stage=bridge_stream_started call_session_id=%s stream_sid=%s",
+                    escalation_id,
+                    esc.call_session_id,
+                    stream_sid,
+                )
                 await bridge.attach_manager_bridge(websocket, stream_sid)
             elif event == "media":
                 payload = (msg.get("media") or {}).get("payload")

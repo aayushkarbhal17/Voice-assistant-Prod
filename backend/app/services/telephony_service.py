@@ -7,13 +7,28 @@ from html import escape
 import hashlib
 import hmac
 import logging
-from typing import Mapping
+from typing import Any, Callable, Mapping
+from urllib.parse import urlencode
 import httpx
 
 from app.core.config import settings
 from app.services import settings_service
 
 logger = logging.getLogger("aria.telephony")
+
+_httpx_client_factory: Callable[[], httpx.Client] | None = None
+
+
+def set_httpx_client_factory(factory: Callable[[], httpx.Client] | None) -> None:
+    """Allow tests to inject an httpx.Client backed by MockTransport."""
+    global _httpx_client_factory
+    _httpx_client_factory = factory
+
+
+def _create_http_client() -> httpx.Client:
+    if _httpx_client_factory is not None:
+        return _httpx_client_factory()
+    return httpx.Client(timeout=12.0)
 
 # ----------------------------------------------------------------------------
 # Pure-Python G.711 mu-law <-> PCM16 Audio Codec (Python 3.14 removed `audioop`)
@@ -92,6 +107,7 @@ class OutboundCallResult:
     call_sid: str | None = None
     outcome: str = ""
     detail: str = ""
+    twilio_error_code: str | None = None
 
 
 def compute_twilio_signature(auth_token: str, url: str, params: Mapping[str, str]) -> str:
@@ -123,7 +139,7 @@ def build_manager_intro_text(
     escalation_reason: str,
 ) -> str:
     parts = [
-        "Hello, this is Aura Skincare's AI assistant Sam. "
+        "Hello, this is Aura Skincare's AI assistant Aria. "
         "I'm connecting you with a customer who needs manual assistance."
     ]
     if customer_name:
@@ -189,6 +205,10 @@ def initiate_manager_outbound_call_sync(
 ) -> OutboundCallResult:
     """Initiate a genuine outbound call via Twilio Programmable Voice REST API."""
     if not settings.twilio_configured:
+        logger.warning(
+            "[handoff escalation=%s] stage=twilio_api_skipped reason=telephony_not_configured",
+            escalation_id,
+        )
         return OutboundCallResult(
             initiated=False,
             status="Failed",
@@ -202,6 +222,11 @@ def initiate_manager_outbound_call_sync(
     try:
         to_e164 = settings_service.to_e164_phone(manager_phone)
     except ValueError as exc:
+        logger.warning(
+            "[handoff escalation=%s] stage=manager_phone_invalid detail=%s",
+            escalation_id,
+            exc,
+        )
         return OutboundCallResult(
             initiated=False,
             status="Failed",
@@ -217,8 +242,9 @@ def initiate_manager_outbound_call_sync(
     answer_url = f"{base_url}/api/v1/telephony/twilio/answer?escalation_id={escalation_id}"
     status_url = f"{base_url}/api/v1/telephony/twilio/status?escalation_id={escalation_id}"
     api_url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json"
+    masked_sid = f"{sid[:2]}...{sid[-4:]}" if len(sid) > 6 else "AC****"
 
-    form_data = [
+    form_pairs = [
         ("To", to_e164),
         ("From", from_num),
         ("Url", answer_url),
@@ -231,25 +257,67 @@ def initiate_manager_outbound_call_sync(
         ("StatusCallbackEvent", "answered"),
         ("StatusCallbackEvent", "completed"),
     ]
+    encoded_body = urlencode(form_pairs)
+
+    logger.info(
+        "[handoff escalation=%s] stage=twilio_api_request_initiated account=%s to_suffix=****%s webhook_base=%s",
+        escalation_id,
+        masked_sid,
+        to_e164[-4:],
+        base_url,
+    )
 
     try:
-        with httpx.Client(timeout=12.0) as client:
-            resp = client.post(api_url, data=form_data, auth=(sid, token))
+        with _create_http_client() as client:
+            resp = client.post(
+                api_url,
+                content=encoded_body,
+                headers={"Content-Type": "application/x-www-form-urlencoded"},
+                auth=(sid, token),
+            )
+
+        body: dict[str, Any] = {}
+        try:
+            parsed = resp.json()
+            if isinstance(parsed, dict):
+                body = parsed
+        except Exception:
+            body = {}
+
         if resp.status_code not in (200, 201):
+            twilio_code = str(body.get("code") or "") or None
+            twilio_msg = str(body.get("message") or resp.text or f"HTTP {resp.status_code}").strip()
             logger.error(
-                "Twilio call creation rejected status=%s escalation=%s",
-                resp.status_code,
+                "[handoff escalation=%s] stage=twilio_api_response_received http_status=%s twilio_code=%s message=%s",
                 escalation_id,
+                resp.status_code,
+                twilio_code or "-",
+                twilio_msg[:200],
+            )
+            outcome = (
+                f"twilio_http_{resp.status_code}_code_{twilio_code}: {twilio_msg[:140]}"
+                if twilio_code
+                else f"twilio_http_{resp.status_code}: {twilio_msg[:160]}"
             )
             return OutboundCallResult(
                 initiated=False,
                 status="Failed",
-                outcome=f"twilio_http_{resp.status_code}",
-                detail=f"Twilio API error {resp.status_code}",
+                outcome=outcome,
+                detail=f"Twilio API rejected call ({resp.status_code}, code={twilio_code}): {twilio_msg}",
+                twilio_error_code=twilio_code,
             )
-        body = resp.json()
+
         call_sid = str(body.get("sid") or "")
-        logger.info("Twilio outbound manager call initiated sid=%s escalation=%s", call_sid, escalation_id)
+        logger.info(
+            "[handoff escalation=%s] stage=twilio_api_response_received http_status=%s",
+            escalation_id,
+            resp.status_code,
+        )
+        logger.info(
+            "[handoff escalation=%s] stage=call_sid_received call_sid=%s",
+            escalation_id,
+            call_sid,
+        )
         return OutboundCallResult(
             initiated=True,
             status="Calling",
@@ -257,11 +325,28 @@ def initiate_manager_outbound_call_sync(
             outcome="ringing_initiated",
             detail="Outbound manager call placed via Twilio Voice.",
         )
-    except Exception as exc:
-        logger.error("Twilio outbound call request error escalation=%s: %s", escalation_id, exc)
+    except httpx.HTTPError as exc:
+        logger.error(
+            "[handoff escalation=%s] stage=twilio_api_response_received error_type=network exc=%s: %s",
+            escalation_id,
+            type(exc).__name__,
+            exc,
+        )
         return OutboundCallResult(
             initiated=False,
             status="Failed",
-            outcome="twilio_network_error",
-            detail=str(exc),
+            outcome=f"twilio_network_error: {type(exc).__name__}",
+            detail=f"{type(exc).__name__}: {exc}",
+        )
+    except Exception as exc:
+        logger.exception(
+            "[handoff escalation=%s] stage=twilio_api_response_received error_type=internal exc=%s",
+            escalation_id,
+            type(exc).__name__,
+        )
+        return OutboundCallResult(
+            initiated=False,
+            status="Failed",
+            outcome=f"twilio_internal_error: {type(exc).__name__}",
+            detail=f"{type(exc).__name__}: {exc}",
         )

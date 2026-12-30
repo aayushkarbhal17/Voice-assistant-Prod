@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
-from fastapi.testclient import TestClient
+import base64
+from urllib.parse import parse_qs
+import httpx
 
 from app.core.config import settings
 from app.models.call import Call
@@ -48,7 +49,6 @@ def test_handoff_consent_duplicate_validation_and_unavailable_fallback():
             db.commit()
             db.refresh(call)
 
-            # Prompt includes consent question & active call_session_id
             prompt = PolicyEngine.build_system_instruction(cfg, call_session_id=call.id)
             assert "Would you like me to connect you with our manager for further assistance?" in prompt
             assert call.id in prompt
@@ -86,7 +86,6 @@ def test_handoff_consent_duplicate_validation_and_unavailable_fallback():
             assert bad_sess["success"] is False
             assert bad_sess["error_code"] == "INVALID_CALL_SESSION"
 
-            # Verify ORD-103 first so verified order/customer attach to escalation
             ToolCallingService.execute_tool(
                 db,
                 call,
@@ -95,7 +94,7 @@ def test_handoff_consent_duplicate_validation_and_unavailable_fallback():
                 {"order_number": "ORD-103", "customer_phone": "1177"},
             )
 
-            # 3. With consent when Twilio is NOT configured -> honest Failed record + fallback prompt
+            # 3. Missing Twilio credentials -> honest Failed record + fallback prompt
             no_twilio = ToolCallingService.execute_tool(
                 db,
                 call,
@@ -115,6 +114,7 @@ def test_handoff_consent_duplicate_validation_and_unavailable_fallback():
             assert len(fake_sb.store["manager_escalations"]) == 1
             esc = fake_sb.store["manager_escalations"][0]
             assert esc["status"] == "Failed"
+            assert esc["call_outcome"] == "telephony_not_configured"
             assert esc["manager_phone"] == "9892409460"
             assert esc["order_number"] == "ORD-103"
             assert esc["customer_consent"] is True
@@ -166,7 +166,101 @@ def test_handoff_consent_duplicate_validation_and_unavailable_fallback():
         supabase_service.set_client_override(None)
 
 
-def test_twilio_outbound_call_signature_bridge_and_duplicate_guard(monkeypatch):
+def test_twilio_http_rejection_and_network_failure_capture():
+    _, SessionLocal, fake_sb = _setup_test_app_with_supabase()
+    fake_sb.store["manager_escalations"] = []
+
+    prev_sid, prev_tok, prev_from, prev_base = (
+        settings.twilio_account_sid,
+        settings.twilio_auth_token,
+        settings.twilio_from_number,
+        settings.public_webhook_base_url,
+    )
+    settings.twilio_account_sid = "ACtest0000000000000000000000000000"
+    settings.twilio_auth_token = "twilio_test_auth_secret_token"
+    settings.twilio_from_number = "+13186506286"
+    settings.public_webhook_base_url = "https://voice-assistant-prod.onrender.com"
+
+    try:
+        # 1. Twilio 400 API rejection (e.g. code 21215 Geo-permissions)
+        def reject_handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                400,
+                json={
+                    "code": 21215,
+                    "message": "Account not authorized to call +919892409460. Perhaps you need to enable some international permissions",
+                    "status": 400,
+                },
+            )
+
+        telephony_service.set_httpx_client_factory(
+            lambda: httpx.Client(transport=httpx.MockTransport(reject_handler))
+        )
+
+        with SessionLocal() as db:
+            call = Call(language="en", status="active", customer_name="Ananya Patel", order_id="ORD-103")
+            call.verification_status = "verified"
+            db.add(call)
+            db.commit()
+            db.refresh(call)
+
+            rej = ToolCallingService.execute_tool(
+                db,
+                call,
+                "rej-1",
+                "request_manager_handoff",
+                {
+                    "reason": "Manual approval",
+                    "customer_issue_summary": "Needs exception on ORD-103",
+                    "customer_consent": True,
+                    "call_session_id": call.id,
+                },
+            )
+            assert rej["success"] is False
+            assert rej["error_code"] == "MANAGER_UNAVAILABLE"
+            assert rej["twilio_error_code"] == "21215"
+            assert "21215" in rej["call_outcome"]
+            assert fake_sb.store["manager_escalations"][0]["status"] == "Failed"
+            assert "code_21215" in fake_sb.store["manager_escalations"][0]["call_outcome"]
+
+        # 2. Genuine network exception via httpx.ConnectError
+        def network_fail_handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ConnectError("Connection timed out", request=request)
+
+        telephony_service.set_httpx_client_factory(
+            lambda: httpx.Client(transport=httpx.MockTransport(network_fail_handler))
+        )
+
+        with SessionLocal() as db:
+            call2 = Call(language="en", status="active")
+            db.add(call2)
+            db.commit()
+            db.refresh(call2)
+
+            net = ToolCallingService.execute_tool(
+                db,
+                call2,
+                "net-1",
+                "request_manager_handoff",
+                {
+                    "reason": "Escalation requested",
+                    "customer_issue_summary": "Customer wants manager",
+                    "customer_consent": True,
+                    "call_session_id": call2.id,
+                },
+            )
+            assert net["success"] is False
+            assert net["call_outcome"] == "twilio_network_error: ConnectError"
+    finally:
+        telephony_service.set_httpx_client_factory(None)
+        settings.twilio_account_sid = prev_sid
+        settings.twilio_auth_token = prev_tok
+        settings.twilio_from_number = prev_from
+        settings.public_webhook_base_url = prev_base
+        supabase_service.set_client_override(None)
+
+
+def test_twilio_outbound_call_signature_bridge_and_duplicate_guard():
     client, SessionLocal, fake_sb = _setup_test_app_with_supabase()
     fake_sb.store["manager_escalations"] = []
 
@@ -178,22 +272,19 @@ def test_twilio_outbound_call_signature_bridge_and_duplicate_guard(monkeypatch):
     )
     settings.twilio_account_sid = "ACtest0000000000000000000000000000"
     settings.twilio_auth_token = "twilio_test_auth_secret_token"
-    settings.twilio_from_number = "+15005550006"
-    settings.public_webhook_base_url = "https://aria.example.test"
+    settings.twilio_from_number = "+13186506286"
+    settings.public_webhook_base_url = "https://voice-assistant-prod.onrender.com"
 
-    created_calls: list[dict] = []
+    captured_requests: list[dict] = []
 
-    def fake_twilio_call(*, escalation_id: str, manager_phone: str):
-        created_calls.append({"escalation_id": escalation_id, "manager_phone": manager_phone})
-        return telephony_service.OutboundCallResult(
-            initiated=True,
-            status="Calling",
-            call_sid="CA999888777",
-            outcome="ringing_initiated",
-            detail="Mock Twilio call created",
-        )
+    def success_twilio_handler(request: httpx.Request) -> httpx.Response:
+        parsed = parse_qs(request.content.decode("utf-8"))
+        captured_requests.append({"url": str(request.url), "params": parsed})
+        return httpx.Response(201, json={"sid": "CA999888777", "status": "queued"})
 
-    monkeypatch.setattr(telephony_service, "initiate_manager_outbound_call_sync", fake_twilio_call)
+    telephony_service.set_httpx_client_factory(
+        lambda: httpx.Client(transport=httpx.MockTransport(success_twilio_handler))
+    )
 
     try:
         with SessionLocal() as db:
@@ -204,7 +295,6 @@ def test_twilio_outbound_call_signature_bridge_and_duplicate_guard(monkeypatch):
             db.refresh(call)
             call_id = call.id
 
-            # Register a live customer bridge so webhooks see an active customer call
             dummy_customer_ws = _DummyWebSocket()
             bridge = LiveCallBridge(websocket=dummy_customer_ws, call_id=call_id)
             session_registry.register(call_id, bridge)
@@ -220,13 +310,22 @@ def test_twilio_outbound_call_signature_bridge_and_duplicate_guard(monkeypatch):
                     "order_number": "ORD-103",
                     "customer_consent": True,
                     "call_session_id": call_id,
-                    "manager_phone": "+911111111111",  # Must be ignored in favor of backend settings!
+                    "manager_phone": "+911111111111",  # Must be ignored in favor of backend settings
                 },
             )
             assert res["success"] is True
             assert res["call_initiated"] is True
             assert res["status"] == "Calling"
-            assert created_calls[0]["manager_phone"] == "9892409460"
+            assert res["telephony_call_sid"] == "CA999888777"
+            assert len(captured_requests) == 1
+            assert captured_requests[0]["params"]["To"] == ["+919892409460"]
+            assert captured_requests[0]["params"]["From"] == ["+13186506286"]
+            assert captured_requests[0]["params"]["StatusCallbackEvent"] == [
+                "initiated",
+                "ringing",
+                "answered",
+                "completed",
+            ]
             escalation_id = res["escalation_id"]
 
             # Duplicate handoff in same session -> blocked
@@ -245,7 +344,7 @@ def test_twilio_outbound_call_signature_bridge_and_duplicate_guard(monkeypatch):
             assert dup["success"] is False
             assert dup["duplicate_prevented"] is True
             assert dup["error_code"] == "DUPLICATE_HANDOFF_BLOCKED"
-            assert len(created_calls) == 1
+            assert len(captured_requests) == 1
 
         # Forged webhook signature -> 403 Forbidden
         forged = client.post(
@@ -255,7 +354,21 @@ def test_twilio_outbound_call_signature_bridge_and_duplicate_guard(monkeypatch):
         )
         assert forged.status_code == 403
 
-        # Valid Twilio signature on /answer returns Sam's exact intro + Gather
+        # Ringing callback keeps status Calling
+        status_url = f"{settings.resolved_public_webhook_base_url}/api/v1/telephony/twilio/status?escalation_id={escalation_id}"
+        ring_params = {"CallSid": "CA999888777", "CallStatus": "ringing"}
+        ring_sig = telephony_service.compute_twilio_signature(
+            settings.twilio_auth_token, status_url, ring_params
+        )
+        ring_resp = client.post(
+            f"/api/v1/telephony/twilio/status?escalation_id={escalation_id}",
+            data=ring_params,
+            headers={"X-Twilio-Signature": ring_sig},
+        )
+        assert ring_resp.status_code == 200
+        assert ring_resp.json()["status"] == "Calling"
+
+        # Manager answers -> /answer returns Aria's exact intro + Gather
         answer_url = f"{settings.resolved_public_webhook_base_url}/api/v1/telephony/twilio/answer?escalation_id={escalation_id}"
         answer_params = {"CallSid": "CA999888777", "CallStatus": "in-progress"}
         answer_sig = telephony_service.compute_twilio_signature(
@@ -267,11 +380,11 @@ def test_twilio_outbound_call_signature_bridge_and_duplicate_guard(monkeypatch):
             headers={"X-Twilio-Signature": answer_sig},
         )
         assert ans_resp.status_code == 200
-        assert "Hello, this is Aura Skincare&#x27;s AI assistant Sam." in ans_resp.text
+        assert "Hello, this is Aura Skincare&#x27;s AI assistant Aria." in ans_resp.text
         assert "ORD-103" in ans_resp.text
         assert "<Gather" in ans_resp.text
 
-        # Valid Twilio signature on /accept with Digits=1 -> Connected + Stream bridge TwiML
+        # Manager accepts (Digits=1) -> Connected + Stream bridge TwiML
         accept_url = f"{settings.resolved_public_webhook_base_url}/api/v1/telephony/twilio/accept?escalation_id={escalation_id}"
         accept_params = {"CallSid": "CA999888777", "Digits": "1"}
         accept_sig = telephony_service.compute_twilio_signature(
@@ -287,9 +400,7 @@ def test_twilio_outbound_call_signature_bridge_and_duplicate_guard(monkeypatch):
         assert f"/api/v1/telephony/twilio/media/{escalation_id}" in acc_resp.text
         assert fake_sb.store["manager_escalations"][0]["status"] == "Connected"
 
-        # Test Twilio Media Stream WebSocket bridge -> attaches & forwards audio cleanly
-        import base64
-
+        # Twilio Media Stream WebSocket bridge -> attaches & forwards audio cleanly
         with client.websocket_connect(f"/api/v1/telephony/twilio/media/{escalation_id}") as tw_ws:
             tw_ws.send_json({"event": "start", "start": {"streamSid": "MZ12345"}})
             mulaw_sample = telephony_service.pcm16_16k_to_mulaw_8k(b"\x10\x20" * 320)
@@ -306,7 +417,7 @@ def test_twilio_outbound_call_signature_bridge_and_duplicate_guard(monkeypatch):
         assert len(dummy_customer_ws.sent_bytes) > 0
         assert fake_sb.store["manager_escalations"][0]["status"] == "Resolved"
 
-        # Test no-answer / retry webhook idempotency on a second call session
+        # No-answer + webhook retry idempotency
         with SessionLocal() as db:
             call2 = Call(language="en", status="active")
             db.add(call2)
@@ -328,20 +439,20 @@ def test_twilio_outbound_call_signature_bridge_and_duplicate_guard(monkeypatch):
                 status="Calling",
             )
 
-        status_url = f"{settings.resolved_public_webhook_base_url}/api/v1/telephony/twilio/status?escalation_id={esc2.id}"
-        status_params = {"CallSid": "CA_NOANS", "CallStatus": "no-answer"}
-        status_sig = telephony_service.compute_twilio_signature(
-            settings.twilio_auth_token, status_url, status_params
+        status_url2 = f"{settings.resolved_public_webhook_base_url}/api/v1/telephony/twilio/status?escalation_id={esc2.id}"
+        noans_params = {"CallSid": "CA_NOANS", "CallStatus": "no-answer"}
+        noans_sig = telephony_service.compute_twilio_signature(
+            settings.twilio_auth_token, status_url2, noans_params
         )
         s1 = client.post(
             f"/api/v1/telephony/twilio/status?escalation_id={esc2.id}",
-            data=status_params,
-            headers={"X-Twilio-Signature": status_sig},
+            data=noans_params,
+            headers={"X-Twilio-Signature": noans_sig},
         )
         s2 = client.post(
             f"/api/v1/telephony/twilio/status?escalation_id={esc2.id}",
-            data=status_params,
-            headers={"X-Twilio-Signature": status_sig},
+            data=noans_params,
+            headers={"X-Twilio-Signature": noans_sig},
         )
         assert s1.status_code == 200 and s2.status_code == 200
         assert any(m.get("type") == "handoff_failed" for m in dummy2.sent_json)
@@ -350,6 +461,7 @@ def test_twilio_outbound_call_signature_bridge_and_duplicate_guard(monkeypatch):
             for row in fake_sb.store["manager_escalations"]
         )
     finally:
+        telephony_service.set_httpx_client_factory(None)
         for cid in list(session_registry.active_call_ids()):
             session_registry.unregister(cid)
         settings.twilio_account_sid = prev_sid
