@@ -21,6 +21,12 @@ class Settings(BaseSettings):
 
     database_url: str = f"sqlite:///{(BACKEND_DIR / 'aria.db').as_posix()}"
 
+    # Supabase PostgreSQL & Auth (SERVICE_ROLE_KEY is strictly backend-only)
+    supabase_url: str = ""
+    supabase_anon_key: str = ""
+    supabase_service_role_key: str = ""
+    supabase_jwt_secret: str = ""
+
     # Gemini Live / Voice provider credentials stay strictly in backend environment
     gemini_api_key: str = ""
     voice_provider: str = "gemini_live"
@@ -56,6 +62,14 @@ class Settings(BaseSettings):
     @property
     def resolved_voice_model(self) -> str:
         return (self.voice_model or DEFAULT_GEMINI_LIVE_MODEL).strip()
+
+    @property
+    def supabase_configured(self) -> bool:
+        return bool(self.supabase_url.strip() and self.supabase_service_role_key.strip())
+
+    @property
+    def supabase_auth_configured(self) -> bool:
+        return bool(self.supabase_url.strip() and (self.supabase_anon_key.strip() or self.supabase_service_role_key.strip()))
 
 
 settings = Settings()

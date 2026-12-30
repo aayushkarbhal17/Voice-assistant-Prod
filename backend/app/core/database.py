@@ -44,6 +44,20 @@ def run_safe_migrations(target_engine: Engine = engine) -> None:
 
     _ensure_sqlite_columns(
         target_engine,
+        "orders",
+        {
+            "id": "VARCHAR(36)",
+            "customer_phone": "VARCHAR(32) NOT NULL DEFAULT ''",
+            "customer_email": "VARCHAR(160)",
+            "products_json": "JSON NOT NULL DEFAULT '[]'",
+            "total_amount": "FLOAT NOT NULL DEFAULT 0",
+            "payment_status": "VARCHAR(24) NOT NULL DEFAULT 'Pending'",
+            "shipping_address": "TEXT NOT NULL DEFAULT ''",
+        },
+    )
+
+    _ensure_sqlite_columns(
+        target_engine,
         "voice_settings",
         {
             "language_mode": "VARCHAR(24) NOT NULL DEFAULT 'auto'",

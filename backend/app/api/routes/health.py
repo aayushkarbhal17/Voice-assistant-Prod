@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
+from app.services import supabase_service
 from app.services.live_session_manager import session_registry
 from app.services.policy_engine import PolicyEngine
 from app.services.voice_provider import get_voice_provider
@@ -15,11 +16,18 @@ router = APIRouter(tags=["health"])
 def health_check(db: Session = Depends(get_db)) -> dict:
     db.execute(text("SELECT 1"))
     provider_status = get_voice_provider().get_status()
+    sb_ok, sb_detail = supabase_service.ping()
     return {
         "status": "ok",
         "app": settings.app_name,
         "environment": settings.app_env,
         "database": "connected",
+        "supabase": {
+            "configured": supabase_service.is_enabled(),
+            "connected": sb_ok,
+            "mode": "supabase" if supabase_service.is_enabled() else "sqlite_fallback",
+            "detail": sb_detail,
+        },
         "active_sessions": len(session_registry.active_call_ids()),
         "silence_watchdog": {
             "enabled": settings.silence_auto_end_enabled,

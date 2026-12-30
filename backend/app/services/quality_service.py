@@ -3,7 +3,7 @@ from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from app.models.call import Call, CallQualityReview, ToolCallLog, TranscriptEntry
-from app.models.order import Order
+from app.services import order_service
 from app.services.policy_engine import PolicyEngine
 
 
@@ -110,17 +110,18 @@ def evaluate_call_quality(db: Session, call: Call) -> CallQualityReview:
                 break
 
     if call.order_id:
-        linked_order = db.query(Order).filter(Order.order_id == call.order_id).first()
+        linked_order = order_service.get_order_by_id_or_none(db, call.order_id)
         if linked_order is not None:
+            linked_status = linked_order.order_status or linked_order.status
             for entry in aria_turns:
-                if linked_order.status != "Cancelled" and re.search(
+                if linked_status != "Cancelled" and re.search(
                     r"\b(order (has been|is) cancelled|successfully cancelled)\b", entry.text, re.IGNORECASE
                 ):
                     factual = max(0.0, factual - 15.0)
                     add_deduction(
                         "factual_accuracy",
                         15.0,
-                        f"Claimed order {linked_order.order_id} was cancelled while DB status remains '{linked_order.status}'.",
+                        f"Claimed order {linked_order.order_id} was cancelled while DB status remains '{linked_status}'.",
                         entry,
                     )
                     break

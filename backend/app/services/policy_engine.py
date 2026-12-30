@@ -1,11 +1,34 @@
 from datetime import datetime, timezone
-from app.models.order import Order
+from typing import Any
 from app.models.voice_settings import VoiceSettings
 from app.schemas.order import OrderPolicyEvaluation
 
 
 class PolicyEngine:
     """Deterministic enforcement of the 7 Aura Skincare brand policies."""
+
+    CANCELLABLE_STATUSES = {"pending", "confirmed", "processing"}
+    MODIFIABLE_ADDRESS_STATUSES = {"pending", "confirmed", "processing"}
+
+    ALLOWED_MANAGER_TRANSITIONS: dict[str, set[str]] = {
+        "Pending": {"Confirmed", "Processing", "Shipped", "Cancelled"},
+        "Confirmed": {"Processing", "Shipped", "Cancelled"},
+        "Processing": {"Shipped", "Out for Delivery", "Cancelled"},
+        "Shipped": {"Out for Delivery", "Delivered"},
+        "Out for Delivery": {"Delivered"},
+        "Delivered": set(),
+        "Cancelled": set(),
+    }
+
+    ALLOWED_CUSTOMER_TOOL_TRANSITIONS: dict[str, set[str]] = {
+        "Pending": {"Confirmed", "Cancelled"},
+        "Confirmed": {"Processing", "Cancelled"},
+        "Processing": {"Cancelled"},
+        "Shipped": set(),
+        "Out for Delivery": set(),
+        "Delivered": set(),
+        "Cancelled": set(),
+    }
 
     FREE_SHIPPING_THRESHOLD_INR = 499
     STANDARD_SHIPPING_FEE_INR = 50
@@ -21,53 +44,75 @@ class PolicyEngine:
         "1. Free shipping on orders ₹499 and above. Otherwise ₹50.",
         "2. Returns accepted within 7 days of delivery only for unopened, unused items in original packaging.",
         "3. Damaged or defective products must be reported within 48 hours of delivery with photos for replacement.",
-        "4. Order cancellation is allowed ONLY when the order status is Processing.",
+        "4. Order cancellation is allowed ONLY when the order has not shipped (Pending, Confirmed, or Processing).",
         "5. Cash on Delivery (COD) is available for orders up to ₹2,500 via cash or UPI at the door.",
         "6. Discounts or promo codes may ONLY be mentioned if explicitly added by the manager in custom instructions.",
         "7. Never provide medical advice; always refer skin, allergy, or health questions to a qualified doctor.",
     ]
 
     @classmethod
-    def calculate_shipping_fee(cls, amount_inr: int) -> int:
-        return 0 if amount_inr >= cls.FREE_SHIPPING_THRESHOLD_INR else cls.STANDARD_SHIPPING_FEE_INR
+    def calculate_shipping_fee(cls, amount_inr: float | int) -> int:
+        return 0 if float(amount_inr) >= cls.FREE_SHIPPING_THRESHOLD_INR else cls.STANDARD_SHIPPING_FEE_INR
 
     @classmethod
-    def is_cod_eligible(cls, amount_inr: int) -> bool:
-        return amount_inr <= cls.COD_MAX_AMOUNT_INR
+    def is_cod_eligible(cls, amount_inr: float | int) -> bool:
+        return float(amount_inr) <= cls.COD_MAX_AMOUNT_INR
 
     @classmethod
     def can_cancel(cls, status: str) -> bool:
-        return status.strip().lower() == "processing"
+        return status.strip().lower() in cls.CANCELLABLE_STATUSES
 
     @classmethod
-    def evaluate_order(cls, order: Order, now: datetime | None = None) -> OrderPolicyEvaluation:
+    def can_modify_customer_info(cls, status: str) -> bool:
+        return status.strip().lower() in cls.MODIFIABLE_ADDRESS_STATUSES
+
+    @classmethod
+    def is_valid_manager_transition(cls, current_status: str, new_status: str) -> bool:
+        if current_status == new_status:
+            return True
+        return new_status in cls.ALLOWED_MANAGER_TRANSITIONS.get(current_status, set())
+
+    @classmethod
+    def is_valid_customer_transition(cls, current_status: str, new_status: str) -> bool:
+        return new_status in cls.ALLOWED_CUSTOMER_TOOL_TRANSITIONS.get(current_status, set())
+
+    @classmethod
+    def evaluate_order(cls, order: Any, now: datetime | None = None) -> OrderPolicyEvaluation:
         current_time = now or datetime.now(timezone.utc)
-        shipping_fee = cls.calculate_shipping_fee(order.amount_inr)
+        order_id = getattr(order, "order_id", None) or getattr(order, "order_number", "")
+        amount_inr = getattr(order, "amount_inr", None)
+        if amount_inr is None:
+            amount_inr = getattr(order, "total_amount", 0)
+        status = getattr(order, "status", None) or getattr(order, "order_status", "Pending")
+        delivered_at = getattr(order, "delivered_at", None)
+
+        shipping_fee = cls.calculate_shipping_fee(amount_inr)
         free_shipping = shipping_fee == 0
-        cod_eligible = cls.is_cod_eligible(order.amount_inr)
-        cancellation_allowed = cls.can_cancel(order.status)
+        cod_eligible = cls.is_cod_eligible(amount_inr)
+        cancellation_allowed = cls.can_cancel(status)
 
         return_eligible = False
         damage_claim_eligible = False
         notes: list[str] = []
 
         if free_shipping:
-            notes.append(f"Qualifies for free shipping (order amount ₹{order.amount_inr} ≥ ₹{cls.FREE_SHIPPING_THRESHOLD_INR}).")
+            notes.append(f"Qualifies for free shipping (order amount ₹{amount_inr} ≥ ₹{cls.FREE_SHIPPING_THRESHOLD_INR}).")
         else:
-            notes.append(f"₹{cls.STANDARD_SHIPPING_FEE_INR} shipping applies (order amount ₹{order.amount_inr} < ₹{cls.FREE_SHIPPING_THRESHOLD_INR}).")
+            notes.append(f"₹{cls.STANDARD_SHIPPING_FEE_INR} shipping applies (order amount ₹{amount_inr} < ₹{cls.FREE_SHIPPING_THRESHOLD_INR}).")
 
         if cod_eligible:
             notes.append(f"Eligible for Cash/UPI on Delivery (≤ ₹{cls.COD_MAX_AMOUNT_INR}).")
         else:
-            notes.append(f"Not eligible for COD (order amount ₹{order.amount_inr} exceeds ₹{cls.COD_MAX_AMOUNT_INR} limit).")
+            notes.append(f"Not eligible for COD (order amount ₹{amount_inr} exceeds ₹{cls.COD_MAX_AMOUNT_INR} limit).")
 
         if cancellation_allowed:
-            notes.append("Cancellation allowed (order is in Processing status).")
+            notes.append(f"Cancellation allowed (order is in {status} status before dispatch).")
         else:
-            notes.append(f"Cancellation not allowed in '{order.status}' status (only allowed in Processing).")
+            notes.append(f"Cancellation not allowed in '{status}' status (already dispatched/completed).")
 
-        if order.status == "Delivered" and order.delivered_at is not None:
-            delivered_at = order.delivered_at
+        if status == "Delivered" and delivered_at is not None:
+            if isinstance(delivered_at, str):
+                delivered_at = datetime.fromisoformat(delivered_at.replace("Z", "+00:00"))
             if delivered_at.tzinfo is None:
                 delivered_at = delivered_at.replace(tzinfo=timezone.utc)
             elapsed = current_time - delivered_at
@@ -94,7 +139,7 @@ class PolicyEngine:
             notes.append("Return and damage claim windows begin once the order is Delivered.")
 
         return OrderPolicyEvaluation(
-            order_id=order.order_id,
+            order_id=order_id,
             free_shipping_eligible=free_shipping,
             shipping_fee_inr=shipping_fee,
             cod_eligible=cod_eligible,
@@ -167,14 +212,15 @@ class PolicyEngine:
 {rules_block}
 
 Strict Execution Rules:
-- ORDER VERIFICATION: Before revealing ANY order details (status, item, amount, courier, delivery notes), you MUST collect BOTH:
-  1. The customer's Order ID (e.g. ORD-103), and
-  2. The last 4 digits of the customer's phone number (`phone_last_four`, e.g. 1177).
-  Ask for the Order ID, confirm what you heard, ask for the last four phone digits, confirm them, and IMMEDIATELY invoke `get_order_details(order_id=..., phone_last_four=...)` once you have both (do not end your turn with "let me check" without calling the tool). When `get_order_details` returns `verified=true`, share the order status and product name clearly and ask how else you can assist—never end the call after verification. If `get_order_details` returns `verified=false`, politely ask the customer to repeat the missing or incorrect detail and NEVER disclose any order data.
-- ORDER CANCELLATION: If a customer asks to cancel an order, verify the order first with `get_order_details`, check that its status is `Processing`, repeat the order ID and product name back to the customer, ask for explicit confirmation, and ONLY THEN call `cancel_order(order_id=..., phone_last_four=..., customer_confirmed=true)`. Never claim an order is cancelled unless `cancel_order` returns success.
-- HUMAN HANDOFF: Call `transfer_to_human` immediately when: (a) the customer reports a damaged/defective item, (b) the customer explicitly asks to speak to a human/agent/manager, or (c) an inquiry falls outside these 7 policies or cannot be verified/resolved.
+- ORDER VERIFICATION: Before revealing ANY order details (status, items, amount, courier, tracking, delivery address) or performing ANY modification, you MUST verify customer identity:
+  1. For `get_order_details`: Collect BOTH the customer's Order Number (e.g. `ORD-103` or `AURA-1025`) AND their registered phone number or its last 4 digits (`customer_phone`), confirm what you heard, and IMMEDIATELY invoke `get_order_details` once you have both.
+  2. For `get_customer_orders`: Collect the customer's full 10-digit registered phone number (`customer_phone`) before listing their orders. Never share another customer's orders.
+  3. If verification fails (`verified=false`), politely ask the customer to repeat the missing or incorrect detail and NEVER disclose any order data.
+- ORDER CANCELLATION: When a customer asks to cancel an order, verify the order first, check that it has not shipped (cancellation allowed only in Pending, Confirmed, or Processing status — NEVER Shipped, Out for Delivery, or Delivered), repeat the order number and items back to the customer, ask for explicit confirmation, and ONLY THEN call `cancel_order` with `customer_confirmed=true`. Never claim an order is cancelled unless `cancel_order` returns success.
+- ORDER STATUS & CUSTOMER INFO UPDATES: For `update_order_status` or `update_customer_information` (e.g. updating delivery address before dispatch), verify identity first, confirm the exact requested change with the customer (`customer_confirmed=true`), and NEVER attempt to change `payment_status`, order total, or shipped/delivered orders.
+- HUMAN HANDOFF: Call `transfer_to_human` immediately when: (a) the customer reports a damaged/defective item, (b) the customer explicitly asks to speak to a human/agent/manager, or (c) an inquiry or modification fails/falls outside these 7 policies.
 - MEDICAL ADVICE: Never diagnose skin conditions, prescribe routines for medical issues, or give health advice. Refer the customer to a qualified doctor/dermatologist.
-- OFF-TOPIC & ACCURACY: Never invent policies, timelines, tracking numbers, or discounts. Politely redirect off-topic questions back to Aura Skincare support.
+- OFF-TOPIC & ACCURACY: Never invent order data, guess statuses, or invent tracking numbers, timelines, or discounts. Use backend tools for all order lookups/updates and explain any failure clearly.
 
 === PRIORITY 2: VOICE STYLE, LANGUAGE & LENGTH ===
 - Tone ({voice_settings.tone}): {tone_guidance}

@@ -1,10 +1,11 @@
 from fastapi import APIRouter
 
-from app.api.routes import admin, calls, health, orders, quality, settings
+from app.api.routes import admin, calls, health, manager, orders, quality, settings
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(health.router)
 api_router.include_router(orders.router)
+api_router.include_router(manager.router)
 api_router.include_router(calls.router)
 api_router.include_router(settings.router)
 api_router.include_router(quality.router)
