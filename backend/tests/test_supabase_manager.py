@@ -555,6 +555,7 @@ def test_cors_vercel_origins_and_backend_manager_login(monkeypatch):
         # 1. All Vercel deployment/alias origins pass CORS preflight for /manager/login & /manager/me
         for origin in (
             "https://voice-assistant-psi-eight.vercel.app",
+            "https://voice-assistantt.vercel.app",
             "https://voice-assistant-aaayush1.vercel.app",
             "https://voice-assistant-git-master-aaayush1.vercel.app",
             "https://voice-assistant-hbe9joz7i-aaayush1.vercel.app",
