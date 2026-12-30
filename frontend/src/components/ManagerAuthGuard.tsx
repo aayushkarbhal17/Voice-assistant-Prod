@@ -4,7 +4,8 @@ import { Lock, ArrowLeft, ShieldAlert } from 'lucide-react';
 import { useManagerAuth } from '../context/ManagerAuthContext';
 
 export function ManagerAuthGuard({ children }: { children: ReactNode }) {
-  const { supabaseConfigured, loading, authenticated, authError, signIn } = useManagerAuth();
+  const { supabaseConfigured, loading, authenticated, authError, authDiagnostic, signIn } =
+    useManagerAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -64,9 +65,21 @@ export function ManagerAuthGuard({ children }: { children: ReactNode }) {
         </div>
 
         {(formError || authError) && (
-          <div className="mt-5 flex items-start gap-2.5 border border-[#A34B3D] bg-[#A34B3D]/10 px-3.5 py-3 text-xs text-[#A34B3D]">
-            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
-            <span>{formError || authError}</span>
+          <div className="mt-5 space-y-2 border border-[#A34B3D] bg-[#A34B3D]/10 px-3.5 py-3 text-xs text-[#A34B3D]">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0" />
+              <span>{formError || authError}</span>
+            </div>
+            {authDiagnostic && (
+              <div className="border-t border-[#A34B3D]/25 pt-2 font-mono text-[10px] leading-relaxed text-[#24221F] break-all">
+                <div>Req: {authDiagnostic.requestId} ({authDiagnostic.startedAt})</div>
+                <div>Target: {authDiagnostic.method} {authDiagnostic.url}</div>
+                <div>
+                  Result: {authDiagnostic.status ?? authDiagnostic.errorName} ({authDiagnostic.durationMs}ms) — {authDiagnostic.errorMessage}
+                </div>
+                <div>Health probe: {authDiagnostic.healthProbe}</div>
+              </div>
+            )}
           </div>
         )}
 

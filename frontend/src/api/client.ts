@@ -37,31 +37,74 @@ export function setAuthTokenGetter(getter: (() => string | null) | null): void {
   authTokenGetter = getter;
 }
 
+export interface RequestDiagnostic {
+  requestId: string;
+  method: string;
+  url: string;
+  startedAt: string;
+  durationMs: number;
+  status: number | null;
+  errorName: string;
+  errorMessage: string;
+  healthProbe: string;
+}
+
+export class ApiRequestError extends Error {
+  readonly diagnostic: RequestDiagnostic;
+
+  constructor(message: string, diagnostic: RequestDiagnostic) {
+    super(message);
+    this.name = 'ApiRequestError';
+    this.diagnostic = diagnostic;
+  }
+}
+
+async function probeHealthEndpoint(): Promise<string> {
+  const healthUrl = `${API_BASE}/health`;
+  const started = performance.now();
+  try {
+    const res = await fetch(healthUrl, { method: 'GET' });
+    const ms = Math.round(performance.now() - started);
+    return `HTTP ${res.status} (${ms}ms)`;
+  } catch (err: unknown) {
+    const ms = Math.round(performance.now() - started);
+    if (err instanceof Error) {
+      return `${err.name}: ${err.message} (${ms}ms)`;
+    }
+    return `Failed (${ms}ms)`;
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const url = `${API_BASE}${path}`;
   const method = (init?.method || 'GET').toUpperCase();
   const token = authTokenGetter ? authTokenGetter() : null;
   const authHeader: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+  const requestId = `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 
   const maxAttempts = method === 'GET' ? 2 : 1;
   let lastError: unknown;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const startedAt = new Date().toISOString();
+    const t0 = performance.now();
     const controller = new AbortController();
     const timer = window.setTimeout(() => controller.abort(), 30000);
     try {
       const response = await fetch(url, {
         mode: 'cors',
-        cache: 'no-store',
         headers: {
           Accept: 'application/json',
           'Content-Type': 'application/json',
+          'X-Request-Id': requestId,
           ...authHeader,
           ...(init?.headers ?? {}),
         },
         signal: controller.signal,
         ...init,
       });
+
+      const durationMs = Math.round(performance.now() - t0);
 
       if (!response.ok) {
         let detail = `Request failed (${response.status} ${response.statusText || 'Error'})`;
@@ -79,27 +122,54 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         } catch {
           // Ignore body read error
         }
-        console.error(`[API] ${method} ${url} failed -> ${response.status}: ${detail}`);
-        throw new Error(detail);
+        console.error(`[API req=${requestId}] ${method} ${url} -> ${response.status} (${durationMs}ms): ${detail}`);
+        throw new ApiRequestError(detail, {
+          requestId,
+          method,
+          url,
+          startedAt,
+          durationMs,
+          status: response.status,
+          errorName: `HTTP_${response.status}`,
+          errorMessage: detail,
+          healthProbe: 'skipped (backend responded)',
+        });
       }
 
       return (await response.json()) as T;
     } catch (err: unknown) {
       lastError = err;
-      const isNetworkOrAbort =
-        err instanceof DOMException && err.name === 'AbortError'
-          ? 'Request timed out (backend may be waking up—please retry).'
-          : err instanceof TypeError
-            ? `Network/CORS failure reaching ${url} (${err.message}).`
-            : null;
+      if (err instanceof ApiRequestError) {
+        throw err;
+      }
 
-      if (isNetworkOrAbort) {
-        console.warn(`[API] Attempt ${attempt}/${maxAttempts} ${method} ${url}: ${isNetworkOrAbort}`);
+      const durationMs = Math.round(performance.now() - t0);
+      const errName = err instanceof Error ? err.name : 'UnknownError';
+      const errMsg = err instanceof Error ? err.message : String(err);
+      const isTimeout = err instanceof DOMException && err.name === 'AbortError';
+      const isNetworkFailure = err instanceof TypeError || isTimeout;
+
+      if (isNetworkFailure) {
+        console.warn(`[API req=${requestId}] Attempt ${attempt}/${maxAttempts} ${method} ${url} (${durationMs}ms): ${errName}: ${errMsg}`);
         if (attempt < maxAttempts) {
           await new Promise((r) => window.setTimeout(r, 800));
           continue;
         }
-        throw new Error(isNetworkOrAbort);
+        const healthProbe = path === '/health' ? 'self' : await probeHealthEndpoint();
+        const message = isTimeout
+          ? `Request timed out after ${durationMs}ms reaching ${url}.`
+          : `Network request failed reaching ${url} (${errName}: ${errMsg}).`;
+        throw new ApiRequestError(message, {
+          requestId,
+          method,
+          url,
+          startedAt,
+          durationMs,
+          status: null,
+          errorName: errName,
+          errorMessage: errMsg,
+          healthProbe,
+        });
       }
       throw err;
     } finally {

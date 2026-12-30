@@ -7,7 +7,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { api, setAuthTokenGetter } from '../api/client';
+import { api, ApiRequestError, setAuthTokenGetter, type RequestDiagnostic } from '../api/client';
 import {
   isSupabaseFrontendConfigured,
   safeBrowserStorage,
@@ -30,6 +30,7 @@ interface ManagerAuthContextValue {
   accessToken: string | null;
   storageMode: string;
   authError: string | null;
+  authDiagnostic: RequestDiagnostic | null;
   signIn: (email: string, password: string) => Promise<void>;
   signOut: () => Promise<void>;
 }
@@ -53,6 +54,7 @@ export function ManagerAuthProvider({ children }: { children: ReactNode }) {
   const [accessToken, setAccessToken] = useState<string | null>(null);
   const [storageMode, setStorageMode] = useState<string>('sqlite');
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authDiagnostic, setAuthDiagnostic] = useState<RequestDiagnostic | null>(null);
 
   const tokenRef = useRef<string | null>(null);
   const verifyingTokenRef = useRef<string | null>(null);
@@ -102,6 +104,7 @@ export function ManagerAuthProvider({ children }: { children: ReactNode }) {
         setManager(me.manager);
         setStorageMode(me.storage_mode);
         setAuthError(null);
+        setAuthDiagnostic(null);
       } catch (err: unknown) {
         const msg =
           err instanceof Error
@@ -109,6 +112,7 @@ export function ManagerAuthProvider({ children }: { children: ReactNode }) {
             : 'Unable to verify manager session with backend.';
         console.error('[Auth] /manager/me verification error:', msg);
         setAuthError(msg);
+        setAuthDiagnostic(err instanceof ApiRequestError ? err.diagnostic : null);
         await clearSessionState();
       } finally {
         verifyingTokenRef.current = null;
@@ -167,7 +171,7 @@ export function ManagerAuthProvider({ children }: { children: ReactNode }) {
 
   const signIn = async (email: string, password: string) => {
     setAuthError(null);
-    setLoading(true);
+    setAuthDiagnostic(null);
     try {
       // Authenticate via our deployed backend (/api/v1/manager/login) so mobile carriers
       // that block direct *.supabase.co requests or experience CORS/ITP issues still sign in cleanly.
@@ -176,6 +180,7 @@ export function ManagerAuthProvider({ children }: { children: ReactNode }) {
       setAccessToken(res.access_token);
       setManager(res.manager);
       setStorageMode(res.storage_mode);
+      setAuthDiagnostic(null);
       safeBrowserStorage.setItem(
         MANAGER_SESSION_KEY,
         JSON.stringify({
@@ -199,14 +204,16 @@ export function ManagerAuthProvider({ children }: { children: ReactNode }) {
       const msg = err instanceof Error ? err.message : 'Manager sign-in failed.';
       console.error('[Auth] Manager sign-in failed:', msg);
       setAuthError(msg);
-      throw new Error(msg);
-    } finally {
-      setLoading(false);
+      if (err instanceof ApiRequestError) {
+        setAuthDiagnostic(err.diagnostic);
+      }
+      throw err instanceof Error ? err : new Error(msg);
     }
   };
 
   const signOut = async () => {
     setAuthError(null);
+    setAuthDiagnostic(null);
     await clearSessionState();
   };
 
@@ -220,6 +227,7 @@ export function ManagerAuthProvider({ children }: { children: ReactNode }) {
         accessToken,
         storageMode,
         authError,
+        authDiagnostic,
         signIn,
         signOut,
       }}

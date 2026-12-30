@@ -564,12 +564,13 @@ def test_cors_vercel_origins_and_backend_manager_login(monkeypatch):
                 headers={
                     "Origin": origin,
                     "Access-Control-Request-Method": "POST",
-                    "Access-Control-Request-Headers": "authorization,content-type",
+                    "Access-Control-Request-Headers": "authorization,cache-control,content-type,pragma,x-request-id",
                 },
             )
             assert opt.status_code == 200
             assert opt.headers.get("access-control-allow-origin") == origin
             assert opt.headers.get("access-control-allow-credentials") == "true"
+            assert "cache-control" in (opt.headers.get("access-control-allow-headers") or "").lower()
 
         # Untrusted origin rejected
         bad_opt = client.options(
