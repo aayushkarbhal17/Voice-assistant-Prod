@@ -3,6 +3,12 @@ export interface HealthResponse {
   app: string;
   environment: string;
   database: string;
+  supabase?: {
+    configured: boolean;
+    connected: boolean;
+    mode: 'supabase' | 'sqlite_fallback' | string;
+    detail: string;
+  };
   active_sessions?: number;
   silence_watchdog?: {
     enabled: boolean;
@@ -19,21 +25,105 @@ export interface HealthResponse {
   policy_rules: string[];
 }
 
-export interface Order {
-  order_id: string;
-  customer_name: string;
-  phone_last4: string;
+export interface OrderItem {
+  id?: string | null;
   product_name: string;
+  quantity: number;
+  unit_price: number;
+}
+
+export interface OrderAuditLog {
+  id: string;
+  order_id: string;
+  order_number: string;
+  action: string;
+  previous_values: Record<string, unknown> | null;
+  updated_values: Record<string, unknown> | null;
+  actor: string;
+  actor_role: 'manager' | 'sam' | 'system' | string;
+  created_at: string;
+}
+
+export type OrderStatusType =
+  | 'Pending'
+  | 'Confirmed'
+  | 'Processing'
+  | 'Shipped'
+  | 'Out for Delivery'
+  | 'Delivered'
+  | 'Cancelled';
+
+export type PaymentStatusType = 'Pending' | 'Paid' | 'Failed' | 'Refunded';
+export type PaymentMethodType = 'Prepaid' | 'COD';
+
+export interface Order {
+  id?: string | null;
+  order_id: string;
+  order_number?: string | null;
+  customer_name: string;
+  customer_phone: string;
+  phone_last4: string;
+  customer_email?: string | null;
+  product_name: string;
+  products: OrderItem[];
   amount_inr: number;
+  total_amount: number;
   shipping_fee_inr: number;
-  payment_method: string;
-  status: string;
+  shipping_fee?: number;
+  payment_method: PaymentMethodType | string;
+  payment_status: PaymentStatusType | string;
+  status: OrderStatusType | string;
+  order_status?: OrderStatusType | string | null;
+  shipping_address: string;
   courier_name: string | null;
   tracking_number: string | null;
   delivery_notes: string | null;
+  notes?: string | null;
   ordered_at: string;
+  created_at?: string | null;
   delivered_at: string | null;
   updated_at: string;
+}
+
+export interface OrderStats {
+  total_orders: number;
+  pending_orders: number;
+  confirmed_orders: number;
+  processing_orders: number;
+  shipped_orders: number;
+  out_for_delivery_orders: number;
+  delivered_orders: number;
+  cancelled_orders: number;
+}
+
+export interface OrderCreatePayload {
+  order_number?: string;
+  customer_name: string;
+  customer_phone: string;
+  customer_email?: string;
+  products: Array<{ product_name: string; quantity: number; unit_price: number }>;
+  payment_method: PaymentMethodType;
+  payment_status: PaymentStatusType;
+  order_status: OrderStatusType;
+  shipping_address: string;
+  courier_name?: string;
+  tracking_number?: string;
+  notes?: string;
+}
+
+export type OrderUpdatePayload = Partial<Omit<OrderCreatePayload, 'order_number'>>;
+
+export interface ManagerProfile {
+  user_id: string;
+  email: string;
+  role: string;
+  full_name?: string | null;
+}
+
+export interface ManagerMeResponse {
+  authenticated: boolean;
+  manager: ManagerProfile;
+  storage_mode: 'supabase' | 'sqlite' | string;
 }
 
 export interface OrderPolicyEvaluation {
@@ -50,6 +140,7 @@ export interface OrderPolicyEvaluation {
 export interface OrderDetailResponse {
   order: Order;
   policy_summary: OrderPolicyEvaluation;
+  audit_logs: OrderAuditLog[];
 }
 
 export interface TranscriptEntry {

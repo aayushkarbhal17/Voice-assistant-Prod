@@ -12,7 +12,9 @@ import {
   Menu,
   X,
   ArrowUpRight,
+  LogOut,
 } from 'lucide-react';
+import { useManagerAuth } from '../context/ManagerAuthContext';
 
 const NAV_ITEMS = [
   { to: '/dashboard', label: 'Overview', icon: LayoutDashboard, end: true },
@@ -26,6 +28,7 @@ const NAV_ITEMS = [
 
 export function DashboardLayout() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { authenticated, manager, signOut } = useManagerAuth();
 
   const navContent = (
     <div className="flex h-full flex-col justify-between bg-[#24221F] text-[#F1EDE5]">
@@ -78,6 +81,22 @@ export function DashboardLayout() {
         <p className="mt-3 px-1 font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
           Gemini Live • Ready
         </p>
+        {authenticated && manager && (
+          <div className="mt-3 flex items-center justify-between border-t border-[#F1EDE5]/10 pt-3">
+            <div className="min-w-0 pr-2">
+              <p className="truncate font-mono text-[10px] text-[#F1EDE5]">{manager.email}</p>
+              <p className="font-mono text-[9px] uppercase text-[#9A9A8A]">{manager.role}</p>
+            </div>
+            <button
+              type="button"
+              onClick={() => void signOut()}
+              title="Sign out"
+              className="border border-[#D7C7B5]/25 p-1.5 text-[#D7C7B5] hover:border-[#A34B3D] hover:text-[#FFFFFF]"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

@@ -24,12 +24,12 @@ Customers speak naturally with **Sam** in **English, Hindi, or Hinglish** over r
 |     - Live Agent Monitor             |                                                                              v
 |     - Voice Studio (Immediate/Next)  |                                                          +----------------------------------------+
 |     - Call History & Details         |                                                          |   Gemini Live Native Audio Model       |
-|     - Orders & Policy Inspector      |                                                          |   gemini-2.5-flash-native-audio-...    |
+|     - Orders & Policy Inspector      |                                                          |   gemini-3.1-flash-live-preview        |
 |     - Quality Review (Transcript QA) |                                                          +----------------------------------------+
 |     - Settings & Demo Reset          |                                                                              ^
 +--------------------------------------+                                                                              |
-                                                                                                           SQLAlchemy ORM (SQLite)
-                                                                                                           backend/aria.db
+                                                                                           Supabase PostgreSQL (orders / audit_logs)
+                                                                                           + SQLite Call Telemetry (backend/aria.db)
 ```
 
 ---
@@ -38,10 +38,16 @@ Customers speak naturally with **Sam** in **English, Hindi, or Hinglish** over r
 
 - **Real-Time Bidirectional Voice (`Gemini Live API`)**: Native audio input/output with server-side VAD, automatic English/Hindi/Hinglish detection and mid-call language switching, barge-in interruption, response latency measurement, and silence check-in + polite auto-termination.
 - **Voice Studio**: Live-applied playback speed (`0.7x–1.3x`), tone (`Friendly`, `Formal`, `Empathetic`), language mode (`Auto-detect`, `English`, `Hindi`, `Hinglish`), reply length (`Short`, `Detailed`), policy-bounded custom instructions, reset to defaults, and genuine Gemini WAV voice previews (`Aoede`, `Kore`, `Puck`, `Charon` — locked per session, clearly labeled *Applies from next call*).
-- **Server-Side Validated Tool Calling**:
-  - `get_order_details(order_id, phone_last_four)`: Normalizes typed and spoken IDs/digits (`"O R D one zero one"` → `ORD-101`) and enforces verification before disclosing any data.
-  - `cancel_order(order_id, phone_last_four, customer_confirmed)`: Enforces `Processing` status and explicit confirmation in backend code, persisting `Cancelled` to SQLite.
+- **Server-Side Validated Tool Calling (`Sam` → Backend → Supabase)**:
+  - `get_order_details(order_number, customer_phone)`: Normalizes typed and spoken IDs/digits (`"O R D one zero one"` → `ORD-101`, `"AURA1025"` → `AURA-1025`) and enforces verification before disclosing any data.
+  - `get_customer_orders(customer_phone)`: Verifies full 10-digit phone ownership before returning customer order summaries.
+  - `update_order_status(order_number, new_status, ...)`: Updates permitted pre-dispatch statuses after confirmation and logs changes in `audit_logs`.
+  - `cancel_order(order_number, customer_phone, customer_confirmed)`: Enforces pre-dispatch cancellation rules (`Pending`, `Confirmed`, `Processing` only) and persists `Cancelled` + `audit_logs`.
+  - `update_customer_information(...)`: Allows pre-dispatch address/email/notes updates after explicit confirmation without altering `payment_status` or shipped orders.
   - `transfer_to_human(...)`: Escalates damaged items, explicit human requests, or unsupported queries with structured handoff details.
+- **Manager Order Panel + Supabase Auth & RLS (`/dashboard/orders`)**:
+  - Protected via **Supabase Auth** (`ManagerAuthGuard` + backend JWT/role check against `public.managers` / `app_metadata.role`) with Row Level Security (`public.is_manager()`).
+  - Order overview KPIs, Create Order builder (auto-calculated totals & shipping policy), search/filter table, status & tracking updates, cancel with confirmation, modification `audit_logs`, and **Supabase Realtime** synchronization.
 - **Deterministic Brand Policy Engine**: Enforces all 7 Aura Skincare policies independently of the LLM (free shipping ≥ ₹499, 7-day unopened returns, 48-hour damaged item replacement with photos, `Processing`-only cancellation, COD ≤ ₹2,500, manager-only discounts, medical referral to doctor).
 - **Option C Call Quality Review**: Evaluates calls across Factual Accuracy, Policy Compliance, Verification Compliance, Tool Execution, and Communication—citing exact transcript entry IDs and quotes for deductions.
 
@@ -79,14 +85,31 @@ Copy `.env.example` to `.env` in the repository root and set your backend Gemini
 Copy-Item .env.example .env
 ```
 
-Required backend variables in `.env`:
+Required environment variables in `.env`:
 - `GEMINI_API_KEY` — Google AI Studio API key (kept strictly on the backend; never expose in `frontend/`)
 - `VOICE_PROVIDER=gemini_live`
 - `VOICE_MODEL=gemini-3.1-flash-live-preview`
 - `GEMINI_API_VERSION=v1beta`
+- `SUPABASE_URL` — Supabase project URL
+- `SUPABASE_ANON_KEY` — Supabase public anon key
+- `SUPABASE_SERVICE_ROLE_KEY` — Supabase service role key (backend only; NEVER expose in `frontend/`)
+- `VITE_SUPABASE_URL` — Same Supabase project URL for frontend Supabase Auth & Realtime
+- `VITE_SUPABASE_ANON_KEY` — Same Supabase anon key for frontend Auth/Realtime
 - `SILENCE_AUTO_END_ENABLED=true`
 - `SILENCE_CHECKIN_SECONDS=15`
 - `SILENCE_END_SECONDS=30`
+
+### 1b. Supabase Schema, RLS & Manager Provisioning
+Run the SQL migration scripts in your **Supabase SQL Editor** in order:
+1. [001_supabase_orders_schema.sql](file:///c:/Users/Asus/Aria/supabase/migrations/001_supabase_orders_schema.sql) — creates `managers`, `orders`, `order_items`, `audit_logs`, `public.is_manager()`, strict RLS policies, and `supabase_realtime` publication.
+2. [002_seed_aura_orders.sql](file:///c:/Users/Asus/Aria/supabase/migrations/002_seed_aura_orders.sql) — idempotently seeds the 6 canonical Aura Skincare orders (`ORD-101`..`ORD-106`), `order_items`, and initial `audit_logs`.
+3. Create a manager user in **Supabase Auth → Users**, then authorize them in SQL Editor:
+```sql
+INSERT INTO public.managers (user_id, email, full_name, role)
+SELECT id, email, 'Operations Manager', 'manager'
+FROM auth.users
+WHERE email = 'manager@auraskincare.com';
+```
 
 ### 2. Backend Setup & Run
 ```powershell

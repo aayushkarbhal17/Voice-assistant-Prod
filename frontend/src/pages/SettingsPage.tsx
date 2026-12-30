@@ -111,6 +111,16 @@ export function SettingsPage() {
                 <dd className="font-mono text-[#24221F]">{health?.database}</dd>
               </div>
               <div className="flex justify-between border-b border-[#D7C7B5]/60 pb-2">
+                <dt className="text-[#9A9A8A]">Orders Store</dt>
+                <dd className="font-mono text-[#24221F]">
+                  {health?.supabase?.mode === 'supabase'
+                    ? health.supabase.connected
+                      ? 'Supabase PostgreSQL (Connected)'
+                      : 'Supabase (Connection Error)'
+                    : 'SQLite Fallback'}
+                </dd>
+              </div>
+              <div className="flex justify-between border-b border-[#D7C7B5]/60 pb-2">
                 <dt className="text-[#9A9A8A]">Provider Adapter</dt>
                 <dd className="font-mono text-[#24221F]">{health?.voice_provider.name}</dd>
               </div>

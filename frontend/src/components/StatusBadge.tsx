@@ -3,11 +3,16 @@ interface StatusBadgeProps {
 }
 
 const STYLE_MAP: Record<string, string> = {
+  Pending: 'bg-[#F1EDE5] text-[#24221F] border-[#D7C7B5]',
+  Confirmed: 'bg-[#D7C7B5]/45 text-[#24221F] border-[#24221F]/35',
   Delivered: 'bg-[#24221F] text-[#F1EDE5] border-[#24221F]',
   'Out for Delivery': 'bg-[#A34B3D]/10 text-[#A34B3D] border-[#A34B3D]/35',
   Shipped: 'bg-[#D7C7B5]/45 text-[#24221F] border-[#D7C7B5]',
   Processing: 'bg-[#FFFFFF] text-[#24221F] border-[#24221F]/40',
   Cancelled: 'bg-[#A34B3D] text-[#FFFFFF] border-[#A34B3D]',
+  Paid: 'bg-[#24221F] text-[#F1EDE5] border-[#24221F]',
+  Failed: 'bg-[#A34B3D]/15 text-[#A34B3D] border-[#A34B3D]/40',
+  Refunded: 'bg-[#D7C7B5]/50 text-[#24221F] border-[#D7C7B5]',
   resolved: 'bg-[#24221F] text-[#F1EDE5] border-[#24221F]',
   active: 'bg-[#A34B3D]/15 text-[#A34B3D] border-[#A34B3D]/40',
   pending_handoff: 'bg-[#A34B3D] text-[#FFFFFF] border-[#A34B3D]',

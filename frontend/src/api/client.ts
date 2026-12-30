@@ -5,8 +5,13 @@ import type {
   DashboardMetrics,
   HealthResponse,
   LanguageModeOption,
+  ManagerMeResponse,
   Order,
+  OrderAuditLog,
+  OrderCreatePayload,
   OrderDetailResponse,
+  OrderStats,
+  OrderUpdatePayload,
   ResetDemoResponse,
   ToneOption,
   VoiceCatalogItem,
@@ -23,10 +28,20 @@ export const WS_BASE =
   (import.meta.env.VITE_WS_BASE_URL as string | undefined)?.replace(/\/+$/, '') ||
   'ws://127.0.0.1:8000/ws';
 
+let authTokenGetter: (() => string | null) | null = null;
+
+export function setAuthTokenGetter(getter: (() => string | null) | null): void {
+  authTokenGetter = getter;
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const token = authTokenGetter ? authTokenGetter() : null;
+  const authHeader: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
+
   const response = await fetch(`${API_BASE}${path}`, {
     headers: {
       'Content-Type': 'application/json',
+      ...authHeader,
       ...(init?.headers ?? {}),
     },
     ...init,
@@ -59,6 +74,56 @@ export const api = {
 
   getOrderDetail: (orderId: string) =>
     request<OrderDetailResponse>(`/orders/${encodeURIComponent(orderId)}`),
+
+  getManagerMe: () => request<ManagerMeResponse>('/manager/me'),
+
+  getManagerOrderStats: () => request<OrderStats>('/manager/orders/stats'),
+
+  listManagerOrders: (params?: { order_status?: string; payment_status?: string; search?: string }) => {
+    const query = new URLSearchParams();
+    if (params?.order_status && params.order_status !== 'All') {
+      query.set('order_status', params.order_status);
+    }
+    if (params?.payment_status && params.payment_status !== 'All') {
+      query.set('payment_status', params.payment_status);
+    }
+    if (params?.search?.trim()) query.set('search', params.search.trim());
+    const qs = query.toString();
+    return request<Order[]>(`/manager/orders${qs ? `?${qs}` : ''}`);
+  },
+
+  getManagerOrderDetail: (orderRef: string) =>
+    request<OrderDetailResponse>(`/manager/orders/${encodeURIComponent(orderRef)}`),
+
+  createManagerOrder: (payload: OrderCreatePayload) =>
+    request<OrderDetailResponse>('/manager/orders', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateManagerOrder: (orderRef: string, payload: OrderUpdatePayload) =>
+    request<OrderDetailResponse>(`/manager/orders/${encodeURIComponent(orderRef)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  updateManagerOrderStatus: (
+    orderRef: string,
+    payload: { new_status: string; courier_name?: string; tracking_number?: string; notes?: string },
+  ) =>
+    request<OrderDetailResponse>(`/manager/orders/${encodeURIComponent(orderRef)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  cancelManagerOrder: (orderRef: string, reason?: string) =>
+    request<OrderDetailResponse>(`/manager/orders/${encodeURIComponent(orderRef)}/cancel`, {
+      method: 'POST',
+      body: JSON.stringify({ reason }),
+    }),
+
+  getManagerOrderAuditLogs: (orderRef: string) =>
+    request<OrderAuditLog[]>(`/manager/orders/${encodeURIComponent(orderRef)}/audit-logs`),
 
   resetDemoData: () =>
     request<ResetDemoResponse>('/demo/reset', {
