@@ -22,6 +22,11 @@ from app.services.voice_provider import GeminiLiveVoiceProvider, get_voice_provi
 
 logger = logging.getLogger("aria.live_session")
 
+INPUT_AUDIO_SAMPLE_RATE = 16000
+INPUT_AUDIO_MIME_TYPE = f"audio/pcm;rate={INPUT_AUDIO_SAMPLE_RATE}"
+OUTPUT_AUDIO_SAMPLE_RATE = 24000
+AUDIO_PAYLOAD_TYPE = "pcm16_le_mono_bytes"
+
 
 def _pcm16_rms(raw_bytes: bytes) -> float:
     """Compute RMS amplitude of 16-bit signed little-endian PCM bytes using stdlib array."""
@@ -188,29 +193,32 @@ class LiveCallBridge:
             else:
                 new_instruction = PolicyEngine.build_system_instruction(voice_settings=voice_settings)
 
-        if self.session is not None:
-            try:
-                await self.session.send_context_update(system_instruction=new_instruction)
-            except Exception as exc:
-                logger.warning("send_context_update fallback for call=%s: %s", self.call_id, exc)
+        if self.session is not None and not self.closed:
+            async with self._gemini_send_lock:
                 try:
-                    await self.session.send_client_content(
-                        turns=types.Content(
-                            role="user",
-                            parts=[
-                                types.Part(
-                                    text=(
-                                        f"[SYSTEM UPDATE — APPLY IMMEDIATELY] Tone={voice_settings.tone}, "
-                                        f"Language={voice_settings.language_mode}, ReplyLength={voice_settings.reply_length}. "
-                                        f"CustomInstructions={voice_settings.custom_instructions or 'None'}"
-                                    )
-                                )
-                            ],
-                        ),
-                        turn_complete=False,
-                    )
-                except Exception as inner_exc:
-                    logger.error("Failed pushing live settings update for call=%s: %s", self.call_id, inner_exc)
+                    await self.session.send_context_update(system_instruction=new_instruction)
+                    logger.info("[call=%s] Live context update sent (model=%s)", self.call_id, settings.resolved_voice_model)
+                except Exception as exc:
+                    logger.warning("send_context_update fallback for call=%s: %s", self.call_id, exc)
+                    if not self.closed:
+                        try:
+                            await self.session.send_client_content(
+                                turns=types.Content(
+                                    role="user",
+                                    parts=[
+                                        types.Part(
+                                            text=(
+                                                f"[SYSTEM UPDATE — APPLY IMMEDIATELY] Tone={voice_settings.tone}, "
+                                                f"Language={voice_settings.language_mode}, ReplyLength={voice_settings.reply_length}. "
+                                                f"CustomInstructions={voice_settings.custom_instructions or 'None'}"
+                                            )
+                                        )
+                                    ],
+                                ),
+                                turn_complete=False,
+                            )
+                        except Exception as inner_exc:
+                            logger.error("Failed pushing live settings update for call=%s: %s", self.call_id, inner_exc)
 
         await self.send_json_safe(
             {
@@ -280,10 +288,11 @@ class LiveCallBridge:
             return
 
         client = provider.create_client()
+        tools = ToolCallingService.get_gemini_tools()
         config = types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
             system_instruction=system_instruction,
-            tools=ToolCallingService.get_gemini_tools(),
+            tools=tools,
             speech_config=types.SpeechConfig(
                 voice_config=types.VoiceConfig(
                     prebuilt_voice_config=types.PrebuiltVoiceConfig(
@@ -301,11 +310,29 @@ class LiveCallBridge:
             ),
         )
 
+        logger.info(
+            "[call=%s] Opening Gemini Live session: model=%s api_version=%s modalities=%s "
+            "voice=%s tools=%s input_mime=%s input_rate=%d output_rate=%d payload_type=%s",
+            self.call_id,
+            provider_status.model,
+            settings.gemini_api_version,
+            ["AUDIO"],
+            voice_settings.voice_name,
+            [d.name for t in tools for d in (t.function_declarations or [])],
+            INPUT_AUDIO_MIME_TYPE,
+            INPUT_AUDIO_SAMPLE_RATE,
+            OUTPUT_AUDIO_SAMPLE_RATE,
+            AUDIO_PAYLOAD_TYPE,
+        )
+
         session_registry.register(self.call_id, self)
         try:
             async with client.aio.live.connect(model=provider_status.model, config=config) as live_session:
                 self.session = live_session
-                await self._emit_diag("session_connected", f"model={provider_status.model}")
+                await self._emit_diag(
+                    "session_connected",
+                    f"model={provider_status.model} mime={INPUT_AUDIO_MIME_TYPE} rate={INPUT_AUDIO_SAMPLE_RATE}Hz",
+                )
 
                 with SessionLocal() as db:
                     call = db.query(Call).filter(Call.id == self.call_id).first()
@@ -366,12 +393,17 @@ class LiveCallBridge:
                     )
                     if exc is not None:
                         logger.error(
-                            "[call=%s] Task %s raised exception",
+                            "[call=%s] Task %s raised exception (model=%s, pending_tool_call=%s)",
                             self.call_id,
                             finished.get_name(),
+                            provider_status.model,
+                            self._in_tool_execution,
                             exc_info=exc,
                         )
-                        await self._emit_diag("provider_exception", f"{finished.get_name()}: {exc}")
+                        await self._emit_diag(
+                            "provider_exception",
+                            f"{finished.get_name()} (pending_tool={self._in_tool_execution}): {exc}",
+                        )
                         await self.send_json_safe(
                             {
                                 "type": "error",
@@ -383,8 +415,14 @@ class LiveCallBridge:
                     task.cancel()
 
         except Exception as exc:
-            logger.exception("[call=%s] Gemini Live session exception: %s", self.call_id, exc)
-            await self._emit_diag("provider_exception", str(exc))
+            logger.exception(
+                "[call=%s] Gemini Live session exception (model=%s, pending_tool_call=%s): %s",
+                self.call_id,
+                provider_status.model,
+                self._in_tool_execution,
+                exc,
+            )
+            await self._emit_diag("provider_exception", f"pending_tool={self._in_tool_execution}: {exc}")
             await self.send_json_safe(
                 {
                     "type": "error",
@@ -394,6 +432,13 @@ class LiveCallBridge:
             )
         finally:
             self.closed = True
+            logger.info(
+                "[call=%s] Finalizing Gemini Live session (model=%s, pcm_chunks=%d, pending_tool_call=%s)",
+                self.call_id,
+                provider_status.model,
+                self._pcm_chunks_received,
+                self._in_tool_execution,
+            )
             await self._emit_diag("session_closed", "WebSocket/Gemini session finalized")
             session_registry.unregister(self.call_id)
             self._finalize_call_metrics()
@@ -436,9 +481,13 @@ class LiveCallBridge:
 
                 raw_bytes = msg.get("bytes")
                 if raw_bytes:
+                    usable_len = len(raw_bytes) - (len(raw_bytes) % 2)
+                    if usable_len <= 0:
+                        continue
+                    pcm_bytes = raw_bytes[:usable_len]
                     self._pcm_chunks_received += 1
                     # Only reset silence timer when non-silent speech energy is detected
-                    if _pcm16_rms(raw_bytes) >= 350.0:
+                    if _pcm16_rms(pcm_bytes) >= 350.0:
                         now_m = time.monotonic()
                         self._last_activity_monotonic = now_m
                         self._last_customer_activity_monotonic = now_m
@@ -448,14 +497,16 @@ class LiveCallBridge:
                         continue
                     if self._pcm_chunks_received == 1 or self._pcm_chunks_received % 50 == 0:
                         logger.info(
-                            "[call=%s] Forwarded %d PCM chunks (%d bytes latest) to Gemini",
+                            "[call=%s] Forwarded %d PCM chunks (%d bytes, mime=%s, payload=%s) to Gemini",
                             self.call_id,
                             self._pcm_chunks_received,
-                            len(raw_bytes),
+                            len(pcm_bytes),
+                            INPUT_AUDIO_MIME_TYPE,
+                            AUDIO_PAYLOAD_TYPE,
                         )
                     async with self._gemini_send_lock:
                         await self.session.send_realtime_input(
-                            audio=types.Blob(data=raw_bytes, mime_type="audio/pcm;rate=16000")
+                            audio=types.Blob(data=pcm_bytes, mime_type=INPUT_AUDIO_MIME_TYPE)
                         )
                     continue
 

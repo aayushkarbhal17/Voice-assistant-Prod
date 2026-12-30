@@ -82,7 +82,7 @@ Copy-Item .env.example .env
 Required backend variables in `.env`:
 - `GEMINI_API_KEY` — Google AI Studio API key (kept strictly on the backend; never expose in `frontend/`)
 - `VOICE_PROVIDER=gemini_live`
-- `VOICE_MODEL=gemini-2.5-flash-native-audio-preview-12-2025`
+- `VOICE_MODEL=gemini-3.1-flash-live-preview`
 - `GEMINI_API_VERSION=v1beta`
 - `SILENCE_AUTO_END_ENABLED=true`
 - `SILENCE_CHECKIN_SECONDS=15`
