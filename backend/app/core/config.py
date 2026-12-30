@@ -18,6 +18,7 @@ class Settings(BaseSettings):
     backend_host: str = "127.0.0.1"
     backend_port: int = 8000
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    cors_origin_regex: str = r"^https://voice-assistant(?:-[a-z0-9-]+)?\.vercel\.app$"
 
     database_url: str = f"sqlite:///{(BACKEND_DIR / 'aria.db').as_posix()}"
 
@@ -54,7 +55,7 @@ class Settings(BaseSettings):
 
     @property
     def cors_origin_list(self) -> List[str]:
-        return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+        return [origin.strip().rstrip("/") for origin in self.cors_origins.split(",") if origin.strip()]
 
     @property
     def normalized_database_url(self) -> str:

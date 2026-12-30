@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import logging
 import re
 from typing import Any
+import httpx
 from supabase import Client, create_client
 
 from app.core.config import settings
@@ -201,6 +202,58 @@ def verify_manager_jwt(token: str) -> dict[str, Any]:
         "email": str(row.get("email") or email),
         "role": str(row.get("role") or "manager"),
         "full_name": row.get("full_name") or full_name,
+    }
+
+
+def sign_in_manager(email: str, password: str) -> dict[str, Any]:
+    """Authenticate manager email/password via Supabase Auth REST without mutating service_role client."""
+    base_url = settings.supabase_url.strip().rstrip("/")
+    api_key = (settings.supabase_anon_key or settings.supabase_service_role_key).strip()
+    if not base_url or not api_key:
+        raise SupabaseServiceError("Supabase Auth credentials are not configured on the backend.")
+
+    token_url = f"{base_url}/auth/v1/token?grant_type=password"
+    try:
+        with httpx.Client(timeout=15.0) as http:
+            resp = http.post(
+                token_url,
+                headers={
+                    "apikey": api_key,
+                    "Content-Type": "application/json",
+                },
+                json={"email": email.strip(), "password": password},
+            )
+    except httpx.HTTPError as exc:
+        logger.error("Supabase Auth token request network failure: %s", exc)
+        raise SupabaseServiceError(f"Unable to reach Supabase Auth service: {exc}") from exc
+
+    try:
+        body = resp.json()
+    except Exception:
+        body = {}
+
+    if resp.status_code >= 400:
+        msg = (
+            body.get("error_description")
+            or body.get("msg")
+            or body.get("message")
+            or body.get("error")
+            or f"Authentication failed ({resp.status_code})"
+        )
+        logger.warning("Supabase Auth sign-in rejected for email=%s status=%s: %s", email.strip(), resp.status_code, msg)
+        raise SupabaseAuthError(str(msg))
+
+    access_token = str(body.get("access_token") or "")
+    if not access_token:
+        raise SupabaseAuthError("Supabase Auth did not return an access token.")
+
+    manager = verify_manager_jwt(access_token)
+    return {
+        "access_token": access_token,
+        "refresh_token": str(body.get("refresh_token") or ""),
+        "expires_in": int(body.get("expires_in") or 3600),
+        "token_type": str(body.get("token_type") or "bearer"),
+        "manager": manager,
     }
 
 

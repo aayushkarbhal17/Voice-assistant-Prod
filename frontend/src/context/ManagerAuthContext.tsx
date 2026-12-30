@@ -8,8 +8,19 @@ import {
   type ReactNode,
 } from 'react';
 import { api, setAuthTokenGetter } from '../api/client';
-import { isSupabaseFrontendConfigured, supabase } from '../lib/supabaseClient';
+import {
+  isSupabaseFrontendConfigured,
+  safeBrowserStorage,
+  supabase,
+} from '../lib/supabaseClient';
 import type { ManagerProfile } from '../types/api';
+
+const MANAGER_SESSION_KEY = 'aura_manager_session_v1';
+
+interface StoredManagerSession {
+  access_token: string;
+  refresh_token?: string;
+}
 
 interface ManagerAuthContextValue {
   supabaseConfigured: boolean;
@@ -25,6 +36,17 @@ interface ManagerAuthContextValue {
 
 const ManagerAuthContext = createContext<ManagerAuthContextValue | null>(null);
 
+function readStoredToken(): string | null {
+  const raw = safeBrowserStorage.getItem(MANAGER_SESSION_KEY);
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as StoredManagerSession;
+    return parsed.access_token || null;
+  } catch {
+    return null;
+  }
+}
+
 export function ManagerAuthProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(isSupabaseFrontendConfigured);
   const [manager, setManager] = useState<ManagerProfile | null>(null);
@@ -33,60 +55,108 @@ export function ManagerAuthProvider({ children }: { children: ReactNode }) {
   const [authError, setAuthError] = useState<string | null>(null);
 
   const tokenRef = useRef<string | null>(null);
+  const verifyingTokenRef = useRef<string | null>(null);
+
   useEffect(() => {
     tokenRef.current = accessToken;
     setAuthTokenGetter(() => tokenRef.current);
     return () => setAuthTokenGetter(null);
   }, [accessToken]);
 
-  const verifyBackendManager = useCallback(async (token: string | null) => {
-    if (!token) {
-      tokenRef.current = null;
-      setAccessToken(null);
-      setManager(null);
-      setLoading(false);
-      return;
-    }
-
-    tokenRef.current = token;
-    setAccessToken(token);
-    try {
-      const me = await api.getManagerMe();
-      setManager(me.manager);
-      setStorageMode(me.storage_mode);
-      setAuthError(null);
-    } catch (err: unknown) {
-      const msg =
-        err instanceof Error
-          ? err.message
-          : 'This account is not authorized as an Aura Skincare manager.';
-      setAuthError(msg);
-      setManager(null);
-      setAccessToken(null);
-      tokenRef.current = null;
-      if (supabase) {
+  const clearSessionState = useCallback(async () => {
+    tokenRef.current = null;
+    verifyingTokenRef.current = null;
+    setAccessToken(null);
+    setManager(null);
+    safeBrowserStorage.removeItem(MANAGER_SESSION_KEY);
+    if (supabase) {
+      try {
         await supabase.auth.signOut();
+      } catch {
+        // Best-effort cleanup when direct Supabase Auth host is unreachable on mobile
       }
-    } finally {
-      setLoading(false);
     }
   }, []);
 
+  const verifyBackendManager = useCallback(
+    async (token: string | null) => {
+      if (!token) {
+        tokenRef.current = null;
+        verifyingTokenRef.current = null;
+        setAccessToken(null);
+        setManager(null);
+        setLoading(false);
+        return;
+      }
+
+      // Avoid duplicate concurrent /manager/me requests for the same token
+      if (verifyingTokenRef.current === token) {
+        return;
+      }
+      verifyingTokenRef.current = token;
+      tokenRef.current = token;
+      setAccessToken(token);
+
+      try {
+        const me = await api.getManagerMe();
+        setManager(me.manager);
+        setStorageMode(me.storage_mode);
+        setAuthError(null);
+      } catch (err: unknown) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'Unable to verify manager session with backend.';
+        console.error('[Auth] /manager/me verification error:', msg);
+        setAuthError(msg);
+        await clearSessionState();
+      } finally {
+        verifyingTokenRef.current = null;
+        setLoading(false);
+      }
+    },
+    [clearSessionState],
+  );
+
   useEffect(() => {
-    if (!supabase || !isSupabaseFrontendConfigured) {
+    if (!isSupabaseFrontendConfigured) {
       setLoading(false);
       return;
     }
 
     let active = true;
-    supabase.auth.getSession().then(({ data }) => {
+    const bootstrap = async () => {
+      let token = readStoredToken();
+      if (!token && supabase) {
+        try {
+          const { data } = await supabase.auth.getSession();
+          token = data.session?.access_token ?? null;
+        } catch (err) {
+          console.warn('[Auth] supabase.auth.getSession failed:', err);
+        }
+      }
       if (!active) return;
-      void verifyBackendManager(data.session?.access_token ?? null);
-    });
+      await verifyBackendManager(token);
+    };
 
-    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+    void bootstrap();
+
+    if (!supabase) {
+      return () => {
+        active = false;
+      };
+    }
+
+    const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
       if (!active) return;
-      void verifyBackendManager(session?.access_token ?? null);
+      if (event === 'SIGNED_OUT') {
+        void verifyBackendManager(null);
+        return;
+      }
+      const nextToken = session?.access_token ?? null;
+      if (nextToken && nextToken !== tokenRef.current) {
+        void verifyBackendManager(nextToken);
+      }
     });
 
     return () => {
@@ -96,31 +166,48 @@ export function ManagerAuthProvider({ children }: { children: ReactNode }) {
   }, [verifyBackendManager]);
 
   const signIn = async (email: string, password: string) => {
-    if (!supabase) {
-      throw new Error('Supabase Auth is not configured in frontend environment variables.');
-    }
     setAuthError(null);
     setLoading(true);
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
-      password,
-    });
-    if (error) {
+    try {
+      // Authenticate via our deployed backend (/api/v1/manager/login) so mobile carriers
+      // that block direct *.supabase.co requests or experience CORS/ITP issues still sign in cleanly.
+      const res = await api.managerLogin(email.trim(), password);
+      tokenRef.current = res.access_token;
+      setAccessToken(res.access_token);
+      setManager(res.manager);
+      setStorageMode(res.storage_mode);
+      safeBrowserStorage.setItem(
+        MANAGER_SESSION_KEY,
+        JSON.stringify({
+          access_token: res.access_token,
+          refresh_token: res.refresh_token,
+        } satisfies StoredManagerSession),
+      );
+
+      // Best-effort sync to supabase-js client for Realtime subscriptions (non-blocking)
+      if (supabase && res.access_token && res.refresh_token) {
+        void supabase.auth
+          .setSession({
+            access_token: res.access_token,
+            refresh_token: res.refresh_token,
+          })
+          .catch((err: unknown) => {
+            console.warn('[Auth] Non-fatal supabase.auth.setSession warning:', err);
+          });
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Manager sign-in failed.';
+      console.error('[Auth] Manager sign-in failed:', msg);
+      setAuthError(msg);
+      throw new Error(msg);
+    } finally {
       setLoading(false);
-      setAuthError(error.message);
-      throw new Error(error.message);
     }
-    await verifyBackendManager(data.session?.access_token ?? null);
   };
 
   const signOut = async () => {
-    tokenRef.current = null;
-    setAccessToken(null);
-    setManager(null);
     setAuthError(null);
-    if (supabase) {
-      await supabase.auth.signOut();
-    }
+    await clearSessionState();
   };
 
   return (

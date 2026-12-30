@@ -7,6 +7,7 @@ import type {
   LanguageModeOption,
   ManagerEscalation,
   ManagerEscalationPhoneConfig,
+  ManagerLoginResponse,
   ManagerMeResponse,
   Order,
   OrderAuditLog,
@@ -37,30 +38,76 @@ export function setAuthTokenGetter(getter: (() => string | null) | null): void {
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const url = `${API_BASE}${path}`;
+  const method = (init?.method || 'GET').toUpperCase();
   const token = authTokenGetter ? authTokenGetter() : null;
   const authHeader: Record<string, string> = token ? { Authorization: `Bearer ${token}` } : {};
 
-  const response = await fetch(`${API_BASE}${path}`, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...authHeader,
-      ...(init?.headers ?? {}),
-    },
-    ...init,
-  });
+  const maxAttempts = method === 'GET' ? 2 : 1;
+  let lastError: unknown;
 
-  if (!response.ok) {
-    let detail = `Request failed with status ${response.status}`;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 30000);
     try {
-      const body = (await response.json()) as { detail?: string };
-      if (body.detail) detail = body.detail;
-    } catch {
-      // Ignore non-JSON error responses
+      const response = await fetch(url, {
+        mode: 'cors',
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          ...authHeader,
+          ...(init?.headers ?? {}),
+        },
+        signal: controller.signal,
+        ...init,
+      });
+
+      if (!response.ok) {
+        let detail = `Request failed (${response.status} ${response.statusText || 'Error'})`;
+        try {
+          const text = await response.text();
+          if (text) {
+            try {
+              const parsed = JSON.parse(text) as { detail?: string; message?: string };
+              if (parsed.detail) detail = parsed.detail;
+              else if (parsed.message) detail = parsed.message;
+            } catch {
+              detail = `${detail}: ${text.slice(0, 140)}`;
+            }
+          }
+        } catch {
+          // Ignore body read error
+        }
+        console.error(`[API] ${method} ${url} failed -> ${response.status}: ${detail}`);
+        throw new Error(detail);
+      }
+
+      return (await response.json()) as T;
+    } catch (err: unknown) {
+      lastError = err;
+      const isNetworkOrAbort =
+        err instanceof DOMException && err.name === 'AbortError'
+          ? 'Request timed out (backend may be waking up—please retry).'
+          : err instanceof TypeError
+            ? `Network/CORS failure reaching ${url} (${err.message}).`
+            : null;
+
+      if (isNetworkOrAbort) {
+        console.warn(`[API] Attempt ${attempt}/${maxAttempts} ${method} ${url}: ${isNetworkOrAbort}`);
+        if (attempt < maxAttempts) {
+          await new Promise((r) => window.setTimeout(r, 800));
+          continue;
+        }
+        throw new Error(isNetworkOrAbort);
+      }
+      throw err;
+    } finally {
+      window.clearTimeout(timer);
     }
-    throw new Error(detail);
   }
 
-  return (await response.json()) as T;
+  throw lastError instanceof Error ? lastError : new Error(`Request to ${url} failed.`);
 }
 
 export const api = {
@@ -76,6 +123,12 @@ export const api = {
 
   getOrderDetail: (orderId: string) =>
     request<OrderDetailResponse>(`/orders/${encodeURIComponent(orderId)}`),
+
+  managerLogin: (email: string, password: string) =>
+    request<ManagerLoginResponse>('/manager/login', {
+      method: 'POST',
+      body: JSON.stringify({ email: email.trim(), password }),
+    }),
 
   getManagerMe: () => request<ManagerMeResponse>('/manager/me'),
 

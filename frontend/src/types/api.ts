@@ -131,6 +131,16 @@ export interface ManagerMeResponse {
   storage_mode: 'supabase' | 'sqlite' | string;
 }
 
+export interface ManagerLoginResponse {
+  authenticated: boolean;
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
+  token_type: string;
+  manager: ManagerProfile;
+  storage_mode: 'supabase' | 'sqlite' | string;
+}
+
 export interface ManagerEscalation {
   id: string;
   customer_name: string | null;

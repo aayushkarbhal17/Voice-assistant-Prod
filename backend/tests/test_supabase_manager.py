@@ -547,3 +547,80 @@ def test_hs256_jwt_fallback_auth_checks():
         settings.supabase_jwt_secret = prev_secret
         settings.supabase_url = prev_url
         settings.supabase_service_role_key = prev_key
+
+
+def test_cors_vercel_origins_and_backend_manager_login(monkeypatch):
+    client, _, _ = _setup_test_app_with_supabase()
+    try:
+        # 1. All Vercel deployment/alias origins pass CORS preflight for /manager/login & /manager/me
+        for origin in (
+            "https://voice-assistant-psi-eight.vercel.app",
+            "https://voice-assistant-aaayush1.vercel.app",
+            "https://voice-assistant-git-master-aaayush1.vercel.app",
+            "https://voice-assistant-hbe9joz7i-aaayush1.vercel.app",
+        ):
+            opt = client.options(
+                "/api/v1/manager/login",
+                headers={
+                    "Origin": origin,
+                    "Access-Control-Request-Method": "POST",
+                    "Access-Control-Request-Headers": "authorization,content-type",
+                },
+            )
+            assert opt.status_code == 200
+            assert opt.headers.get("access-control-allow-origin") == origin
+            assert opt.headers.get("access-control-allow-credentials") == "true"
+
+        # Untrusted origin rejected
+        bad_opt = client.options(
+            "/api/v1/manager/login",
+            headers={
+                "Origin": "https://untrusted-site.example.com",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert bad_opt.headers.get("access-control-allow-origin") is None
+
+        # 2. Backend /manager/login proxy checks (valid manager, 403 non-manager, 401 bad creds)
+        def fake_sign_in(email: str, password: str):
+            if email == "manager@auraskincare.com" and password == "secret123":
+                return {
+                    "access_token": "valid-manager-token",
+                    "refresh_token": "refresh-tok",
+                    "expires_in": 3600,
+                    "token_type": "bearer",
+                    "manager": {
+                        "user_id": "mgr-uuid-1",
+                        "email": "manager@auraskincare.com",
+                        "role": "manager",
+                        "full_name": "Aura Lead Manager",
+                    },
+                }
+            if email == "customer@example.com":
+                raise supabase_service.ManagerAuthorizationError("Not a manager")
+            raise supabase_service.SupabaseAuthError("Invalid login credentials")
+
+        monkeypatch.setattr(supabase_service, "sign_in_manager", fake_sign_in)
+
+        ok = client.post(
+            "/api/v1/manager/login",
+            json={"email": "manager@auraskincare.com", "password": "secret123"},
+        )
+        assert ok.status_code == 200
+        assert ok.json()["authenticated"] is True
+        assert ok.json()["access_token"] == "valid-manager-token"
+        assert ok.json()["manager"]["email"] == "manager@auraskincare.com"
+
+        forbidden = client.post(
+            "/api/v1/manager/login",
+            json={"email": "customer@example.com", "password": "secret123"},
+        )
+        assert forbidden.status_code == 403
+
+        bad_creds = client.post(
+            "/api/v1/manager/login",
+            json={"email": "manager@auraskincare.com", "password": "wrong"},
+        )
+        assert bad_creds.status_code == 401
+    finally:
+        supabase_service.set_client_override(None)

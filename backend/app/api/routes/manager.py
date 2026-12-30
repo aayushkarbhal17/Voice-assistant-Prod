@@ -1,5 +1,7 @@
 from datetime import datetime, timezone
+import logging
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.auth import ManagerPrincipal, require_manager
@@ -21,8 +23,50 @@ from app.services import escalation_service, order_service, settings_service, su
 from app.services.escalation_service import EscalationNotFoundError
 from app.services.order_service import OrderNotFoundError, OrderValidationError
 from app.services.policy_engine import PolicyEngine
+from app.services.supabase_service import (
+    ManagerAuthorizationError,
+    SupabaseAuthError,
+    SupabaseServiceError,
+)
+
+logger = logging.getLogger("aria.manager")
 
 router = APIRouter(prefix="/manager", tags=["manager"])
+
+
+class ManagerLoginRequest(BaseModel):
+    email: str = Field(min_length=3, max_length=160)
+    password: str = Field(min_length=1, max_length=256)
+
+
+@router.post("/login")
+def manager_login(payload: ManagerLoginRequest) -> dict:
+    """Authenticate an authorized manager via Supabase Auth through the backend."""
+    if not supabase_service.is_enabled():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Supabase Auth is not configured on this backend.",
+        )
+
+    try:
+        session_info = supabase_service.sign_in_manager(payload.email, payload.password)
+    except SupabaseAuthError as exc:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+    except ManagerAuthorizationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except SupabaseServiceError as exc:
+        raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+    logger.info("Manager login succeeded for email=%s", session_info["manager"]["email"])
+    return {
+        "authenticated": True,
+        "access_token": session_info["access_token"],
+        "refresh_token": session_info["refresh_token"],
+        "expires_in": session_info["expires_in"],
+        "token_type": session_info["token_type"],
+        "manager": session_info["manager"],
+        "storage_mode": "supabase",
+    }
 
 
 @router.get("/me")
