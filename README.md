@@ -1,8 +1,8 @@
-# Aria — Aura Skincare Multilingual AI Voice Agent
+# Sam — Aura Skincare Multilingual AI Voice Agent
 
 A production-oriented, browser-based multilingual AI voice customer support system for **Aura Skincare**, built for the Datastraw engineering assessment.
 
-Customers speak naturally with **Aria** in **English, Hindi, or Hinglish** over real-time bidirectional audio powered by the **Google Gemini Live API (`google-genai`)**, while support managers supervise live calls, tune voice behaviour in **Voice Studio**, enforce deterministic brand policies, and audit **Option C Call Quality Scores** from a dedicated Operations Console.
+Customers speak naturally with **Sam** in **English, Hindi, or Hinglish** over real-time bidirectional audio powered by the **Google Gemini Live API (`google-genai`)**, while support managers supervise live calls, tune voice behaviour in **Voice Studio**, enforce deterministic brand policies, and audit **Option C Call Quality Scores** from a dedicated Operations Console.
 
 ---
 
@@ -11,7 +11,7 @@ Customers speak naturally with **Aria** in **English, Hindi, or Hinglish** over 
 ```text
 +--------------------------------------+          REST (/api/v1/*) + WS (/ws/calls/{id})         +----------------------------------------+
 |          React + Vite UI             | <------------------------------------------------------> |           FastAPI Backend              |
-|                                      |     16 kHz PCM Mic  -->   <-- 24 kHz PCM Aria Audio      |                                        |
+|                                      |     16 kHz PCM Mic  -->   <-- 24 kHz PCM Sam Audio       |                                        |
 |  1. Customer Call Desk (/)           |                                                          |  - LiveCallBridge + Silence Watchdog   |
 |     - AudioWorklet 16kHz PCM         |                                                          |  - PolicyEngine (7 immutable rules)    |
 |     - AudioBufferSource 24kHz        |                                                          |  - ToolCallingService (DB-verified)    |

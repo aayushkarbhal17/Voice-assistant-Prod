@@ -11,7 +11,7 @@ DEFAULT_GEMINI_LIVE_MODEL = "gemini-3.1-flash-live-preview"
 class Settings(BaseSettings):
     """Central application settings loaded from environment variables."""
 
-    app_name: str = "Aria Voice Support Agent"
+    app_name: str = "Sam Voice Support Agent"
     app_env: str = "development"
     debug: bool = True
 

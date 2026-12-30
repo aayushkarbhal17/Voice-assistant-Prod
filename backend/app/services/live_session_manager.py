@@ -250,7 +250,7 @@ class LiveCallBridge:
             voice_settings = settings_service.get_voice_settings(db)
             if not voice_settings.is_active:
                 await self.send_json_safe(
-                    {"type": "error", "code": "AGENT_PAUSED", "detail": "Aria is currently paused by the manager."}
+                    {"type": "error", "code": "AGENT_PAUSED", "detail": "Sam is currently paused by the manager."}
                 )
                 await self.websocket.close()
                 return
@@ -834,7 +834,7 @@ class LiveCallBridge:
             if not call.summary:
                 aria_turns = [t for t in transcripts if t.speaker == "aria"]
                 if aria_turns:
-                    call.summary = f"Intent: {intent.replace('_', ' ')}. {len(aria_turns)} Aria turn(s) recorded."
+                    call.summary = f"Intent: {intent.replace('_', ' ')}. {len(aria_turns)} Sam turn(s) recorded."
             if call.ended_at is None:
                 now = datetime.now(timezone.utc)
                 started = (

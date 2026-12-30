@@ -29,7 +29,7 @@ async def lifespan(_: FastAPI):
 app = FastAPI(
     title=settings.app_name,
     version="0.2.0",
-    description="Backend API for Aria — Aura Skincare multilingual AI voice customer support agent.",
+    description="Backend API for Sam — Aura Skincare multilingual AI voice customer support agent.",
     lifespan=lifespan,
 )
 

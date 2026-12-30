@@ -10,12 +10,12 @@ def utc_now() -> datetime:
 
 
 class VoiceSettings(Base):
-    """Central manager-controlled configuration for Aria's voice and behaviour."""
+    """Central manager-controlled configuration for Sam's voice and behaviour."""
 
     __tablename__ = "voice_settings"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
-    agent_name: Mapped[str] = mapped_column(String(64), nullable=False, default="Aria")
+    agent_name: Mapped[str] = mapped_column(String(64), nullable=False, default="Sam")
     brand_name: Mapped[str] = mapped_column(String(120), nullable=False, default="Aura Skincare")
     is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     default_language: Mapped[str] = mapped_column(String(24), nullable=False, default="auto")
@@ -30,7 +30,7 @@ class VoiceSettings(Base):
     greeting_message: Mapped[str] = mapped_column(
         Text,
         nullable=False,
-        default="Hello, welcome to Aura Skincare. I am Aria—how may I assist you with your order today?",
+        default="Hi, I'm Sam from Aura Skincare. How can I help you today?",
     )
     custom_instructions: Mapped[str] = mapped_column(Text, nullable=False, default="")
     handoff_enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)

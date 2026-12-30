@@ -158,7 +158,9 @@ export function LiveAgentPage() {
                   {selectedDetail.transcripts.map((entry) => (
                     <div key={entry.id} className="border border-[#D7C7B5] p-3 text-xs">
                       <div className="flex justify-between font-mono text-[10px] uppercase text-[#9A9A8A]">
-                        <span className="text-[#24221F] font-semibold">{entry.speaker}</span>
+                        <span className="text-[#24221F] font-semibold">
+                          {entry.speaker === 'aria' ? 'Sam' : entry.speaker}
+                        </span>
                         <span>{new Date(entry.timestamp).toLocaleTimeString()}</span>
                       </div>
                       <p className="mt-1 text-[#24221F]">{entry.text}</p>

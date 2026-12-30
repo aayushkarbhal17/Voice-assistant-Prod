@@ -103,7 +103,7 @@ export function CustomerCallPage() {
       })
       .catch((err: unknown) => {
         if (!mounted) return;
-        setError(err instanceof Error ? err.message : 'Unable to reach Aria backend.');
+        setError(err instanceof Error ? err.message : 'Unable to reach Sam backend.');
       });
 
     return () => {
@@ -362,7 +362,7 @@ export function CustomerCallPage() {
     connecting: 'Establishing Voice Session',
     listening: 'Listening to You',
     thinking: 'Checking Aura Records',
-    speaking: 'Aria is Speaking',
+    speaking: 'Sam is Speaking',
     interrupted: 'Listening (Interrupted)',
     ended: 'Call Completed',
   };
@@ -377,7 +377,7 @@ export function CustomerCallPage() {
               Aura Skincare
             </span>
             <span className="hidden font-mono text-[11px] uppercase tracking-[0.18em] text-[#9A9A8A] sm:inline">
-              Voice Concierge • {voiceSettings?.agent_name ?? 'Aria'}
+              Voice Concierge • {voiceSettings?.agent_name ?? 'Sam'}
             </span>
           </div>
 
@@ -444,7 +444,7 @@ export function CustomerCallPage() {
                   Multilingual Support
                 </p>
                 <h1 className="mt-2 font-serif text-4xl font-semibold tracking-tight text-[#24221F] sm:text-5xl">
-                  Speak with {voiceSettings?.agent_name ?? 'Aria'}
+                  Speak with {voiceSettings?.agent_name ?? 'Sam'}
                 </h1>
                 <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-[#9A9A8A]">
                   {voiceSettings?.greeting_message ??
@@ -601,7 +601,7 @@ export function CustomerCallPage() {
                   <div className="flex h-full items-center justify-center border border-dashed border-[#D7C7B5] bg-[#F1EDE5]/50 p-6 text-center">
                     <p className="text-xs leading-relaxed text-[#9A9A8A]">
                       Press Start Call and allow microphone access. Spoken utterances from you and
-                      Aria appear here in real time.
+                      Sam appear here in real time.
                     </p>
                   </div>
                 ) : (
@@ -622,7 +622,7 @@ export function CustomerCallPage() {
                             entry.speaker === 'aria' ? 'text-[#A34B3D] font-semibold' : 'text-[#24221F]'
                           }
                         >
-                          {entry.speaker}
+                          {entry.speaker === 'aria' ? 'Sam' : entry.speaker}
                           {entry.interrupted ? ' (interrupted)' : ''}
                         </span>
                         <span>

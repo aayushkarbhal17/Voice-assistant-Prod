@@ -85,17 +85,17 @@ class GeminiLiveVoiceProvider(VoiceProviderAdapter):
         model = settings.resolved_voice_model
 
         sample_lines = {
-            "hi": "Namaste, Aura Skincare support mein aapka swagat hai. Main Aria hoon, main aapki kaise madad kar sakti hoon?",
-            "hinglish": "Namaste! Aura Skincare support mein welcome hai. Main Aria hoon—aapke order ke baare mein kya help kar sakti hoon?",
-            "en": "Hello, welcome to Aura Skincare support. I am Aria—how may I assist you with your order today?",
-            "auto": "Hello, welcome to Aura Skincare support. I am Aria—how may I assist you with your order today?",
+            "hi": "Namaste, Aura Skincare support mein aapka swagat hai. Main Sam hoon, main aapki kaise madad kar sakta hoon?",
+            "hinglish": "Namaste! Aura Skincare support mein welcome hai. Main Sam hoon—aapke order ke baare mein kya help kar sakta hoon?",
+            "en": "Hi, I'm Sam from Aura Skincare. How can I help you today?",
+            "auto": "Hi, I'm Sam from Aura Skincare. How can I help you today?",
         }
         line = sample_lines.get(language_mode, sample_lines["en"])
 
         config = types.LiveConnectConfig(
             response_modalities=[types.Modality.AUDIO],
             system_instruction=(
-                f"You are Aria from Aura Skincare. Speak in a {tone} tone. "
+                f"You are Sam from Aura Skincare. Speak in a {tone} tone. "
                 "Read ONLY the requested preview line naturally and clearly, then stop."
             ),
             speech_config=types.SpeechConfig(

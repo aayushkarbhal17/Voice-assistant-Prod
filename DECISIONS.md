@@ -1,15 +1,15 @@
-# Architectural Decisions — Aria (Aura Skincare)
+# Architectural Decisions — Sam (Aura Skincare)
 
 ## 1. Who Uses the Application
 
-Aria serves two distinct user personas with intentionally separated interfaces:
+Sam serves two distinct user personas with intentionally separated interfaces:
 
 1. **Aura Skincare Customer (`/` — Customer Call Desk)**
    - **Goal**: Speak naturally in English, Hindi, or Hinglish to check order status, verify delivery/courier notes, cancel an eligible order, clarify shipping/COD/return rules, or escalate a damaged product to a human specialist.
    - **Needs**: Sub-2-second conversational response latency, real barge-in interruption handling, live captions/transcript, clear microphone permission guidance, and zero-clutter editorial UX.
 
 2. **Customer Support Manager (`/dashboard` — Operations Console)**
-   - **Goal**: Supervise live conversations, tune Aria's voice and behaviour in **Voice Studio** (speed `0.7x–1.3x`, tone, Gemini voice, language mode, reply length, and policy-bounded custom instructions), audit persisted call history and tool calls, inspect **Option C Call Quality Scores** with exact transcript evidence, and manage demo/order state.
+   - **Goal**: Supervise live conversations, tune Sam's voice and behaviour in **Voice Studio** (speed `0.7x–1.3x`, tone, Gemini voice, language mode, reply length, and policy-bounded custom instructions), audit persisted call history and tool calls, inspect **Option C Call Quality Scores** with exact transcript evidence, and manage demo/order state.
    - **Needs**: Truthful database-backed KPIs (no fabricated metrics), clear separation between controls that apply immediately mid-call versus from the next call, and verifiable policy compliance.
 
 ---
@@ -24,7 +24,7 @@ Aria serves two distinct user personas with intentionally separated interfaces:
 
 ### Decision 2: Deterministic Server-Side `PolicyEngine` + `ToolCallingService` vs. Prompt-Only Rules
 - **Chosen**: All 7 brand policies, phone last-4 verification, `Processing`-only cancellation checks, and structured human handoffs are enforced in Python (`PolicyEngine` and `ToolCallingService`) with SQLite persistence and `ToolCallLog` auditing. Manager `custom_instructions` are explicitly placed below Priority 1 immutable rules in `PolicyEngine.build_system_instruction()`.
-- **Rejected Alternative**: Relying solely on system prompt instructions and trusting the LLM to refuse cancellations or guard customer details. LLMs can be socially engineered or misread statuses; backend enforcement guarantees `ORD-101` (`Out for Delivery`) can never be cancelled even if an instruction tells Aria otherwise.
+- **Rejected Alternative**: Relying solely on system prompt instructions and trusting the LLM to refuse cancellations or guard customer details. LLMs can be socially engineered or misread statuses; backend enforcement guarantees `ORD-101` (`Out for Delivery`) can never be cancelled even if an instruction tells Sam otherwise.
 
 ### Decision 3: SQLite + Idempotent `run_safe_migrations()` + In-Process Session Registry vs. External PostgreSQL + Redis
 - **Chosen**: Local SQLite (`backend/aria.db`) with `run_safe_migrations()` (`PRAGMA table_info` + `ALTER TABLE ADD COLUMN`) and an in-process `ActiveSessionRegistry` for pushing Voice Studio changes to active calls.

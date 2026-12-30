@@ -35,7 +35,7 @@ export function DashboardLayout() {
             Aura Skincare
           </p>
           <p className="mt-1 font-serif text-2xl font-semibold tracking-tight text-[#F1EDE5]">
-            Aria Operations
+            Sam Operations
           </p>
         </div>
 
@@ -90,7 +90,7 @@ export function DashboardLayout() {
 
       <header className="sticky top-0 z-30 flex items-center justify-between border-b border-[#D7C7B5] bg-[#24221F] px-4 py-3 text-[#F1EDE5] lg:hidden">
         <div>
-          <p className="font-serif text-xl font-semibold">Aria Operations</p>
+          <p className="font-serif text-xl font-semibold">Sam Operations</p>
         </div>
         <button
           type="button"

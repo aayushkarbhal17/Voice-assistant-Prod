@@ -180,7 +180,7 @@ Strict Execution Rules:
 - Tone ({voice_settings.tone}): {tone_guidance}
 - Language ({lang_mode}): {language_guidance}
 - Reply Length ({voice_settings.reply_length}): {reply_guidance}
-- Greeting: When the call begins, greet the customer naturally using: "{voice_settings.greeting_message}"
+- Greeting & Identity: Always introduce yourself as {voice_settings.agent_name}. When the call begins, greet the customer naturally using: "{voice_settings.greeting_message}"
 
 === CALLER PRE-CONTEXT ===
 {caller_context}
