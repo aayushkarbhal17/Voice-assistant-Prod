@@ -1,0 +1,39 @@
+services:
+  - type: web
+    name: aura-skincare-voice-backend
+    runtime: python
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: APP_NAME
+        value: Sam Voice Support Agent
+      - key: APP_ENV
+        value: production
+      - key: DEBUG
+        value: "false"
+      - key: VOICE_PROVIDER
+        value: gemini_live
+      - key: VOICE_MODEL
+        value: gemini-3.1-flash-live-preview
+      - key: GEMINI_API_VERSION
+        value: v1beta
+      - key: DEFAULT_MANAGER_PHONE
+        value: "9892409460"
+      - key: MANAGER_CALL_TIMEOUT_SECONDS
+        value: "25"
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: PUBLIC_WEBHOOK_BASE_URL
+        sync: false
