@@ -30,6 +30,17 @@ export interface HealthResponse {
   policy_rules: string[];
 }
 
+export interface ProductCatalogItem {
+  id?: string | null;
+  sku: string;
+  name: string;
+  category: string;
+  price_inr: number;
+  stock_quantity: number;
+  is_available: boolean;
+  description?: string | null;
+}
+
 export interface OrderItem {
   id?: string | null;
   product_name: string;
@@ -45,7 +56,7 @@ export interface OrderAuditLog {
   previous_values: Record<string, unknown> | null;
   updated_values: Record<string, unknown> | null;
   actor: string;
-  actor_role: 'manager' | 'sam' | 'system' | string;
+  actor_role: 'manager' | 'aria' | 'sam' | 'system' | string;
   created_at: string;
 }
 
@@ -87,6 +98,8 @@ export interface Order {
   ordered_at: string;
   created_at?: string | null;
   delivered_at: string | null;
+  cancelled_at?: string | null;
+  cancellation_reason?: string | null;
   updated_at: string;
 }
 

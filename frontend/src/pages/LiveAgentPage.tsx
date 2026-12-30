@@ -201,7 +201,7 @@ export function LiveAgentPage() {
                     <div key={entry.id} className="border border-[#D7C7B5] p-3 text-xs">
                       <div className="flex justify-between font-mono text-[10px] uppercase text-[#9A9A8A]">
                         <span className="text-[#24221F] font-semibold">
-                          {entry.speaker === 'aria' ? 'Sam' : entry.speaker}
+                          {entry.speaker === 'aria' ? 'Aria' : entry.speaker}
                         </span>
                         <span>{new Date(entry.timestamp).toLocaleTimeString()}</span>
                       </div>

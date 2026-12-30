@@ -60,7 +60,7 @@ function computeStatsFromList(orders: Order[]): OrderStats {
 }
 
 export function OrdersPage() {
-  const { authenticated, supabaseConfigured } = useManagerAuth();
+  const { authenticated, accessToken, supabaseConfigured } = useManagerAuth();
   const [searchParams, setSearchParams] = useSearchParams();
   const [orders, setOrders] = useState<Order[]>([]);
   const [stats, setStats] = useState<OrderStats | null>(null);
@@ -72,91 +72,123 @@ export function OrdersPage() {
   const [loading, setLoading] = useState(true);
   const [detailLoading, setDetailLoading] = useState(false);
   const [realtimeActive, setRealtimeActive] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
   const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const selectedId = searchParams.get('selected');
 
-  const fetchOrdersAndStats = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      if (authenticated) {
-        const [rows, statsData] = await Promise.all([
-          api.listManagerOrders({
-            order_status: statusFilter,
-            payment_status: paymentFilter,
-            search,
-          }),
-          api.getManagerOrderStats(),
-        ]);
-        setOrders(rows);
-        setStats(statsData);
-      } else {
-        const rows = await api.listOrders({ status: statusFilter, search });
-        const filtered =
-          paymentFilter === 'All'
-            ? rows
-            : rows.filter((o) => o.payment_status === paymentFilter);
-        setOrders(filtered);
-        setStats(computeStatsFromList(rows));
+  const fetchOrdersAndStats = useCallback(
+    async (silent = false) => {
+      if (!silent) {
+        setLoading(true);
       }
-    } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to load orders.');
-    } finally {
-      setLoading(false);
-    }
-  }, [authenticated, statusFilter, paymentFilter, search]);
+      setError(null);
+      try {
+        if (authenticated) {
+          const [rows, statsData] = await Promise.all([
+            api.listManagerOrders({
+              order_status: statusFilter,
+              payment_status: paymentFilter,
+              search,
+            }),
+            api.getManagerOrderStats(),
+          ]);
+          setOrders(rows);
+          setStats(statsData);
+        } else {
+          const rows = await api.listOrders({ status: statusFilter, search });
+          const filtered =
+            paymentFilter === 'All'
+              ? rows
+              : rows.filter((o) => o.payment_status === paymentFilter);
+          setOrders(filtered);
+          setStats(computeStatsFromList(rows));
+        }
+        setLastSyncedAt(new Date());
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : 'Failed to load orders.');
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [authenticated, statusFilter, paymentFilter, search],
+  );
 
   const fetchSelectedDetail = useCallback(
-    async (orderRef: string | null) => {
+    async (orderRef: string | null, silent = false) => {
       if (!orderRef) {
         setSelectedDetail(null);
         return;
       }
-      setDetailLoading(true);
+      if (!silent) {
+        setDetailLoading(true);
+      }
       try {
         const detail = authenticated
           ? await api.getManagerOrderDetail(orderRef)
           : await api.getOrderDetail(orderRef);
         setSelectedDetail(detail);
       } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : 'Failed to load order details.');
+        if (!silent) {
+          setError(err instanceof Error ? err.message : 'Failed to load order details.');
+        }
       } finally {
-        setDetailLoading(false);
+        if (!silent) {
+          setDetailLoading(false);
+        }
       }
     },
     [authenticated],
   );
 
   useEffect(() => {
-    void fetchOrdersAndStats();
+    void fetchOrdersAndStats(false);
   }, [fetchOrdersAndStats]);
 
   useEffect(() => {
-    void fetchSelectedDetail(selectedId);
+    void fetchSelectedDetail(selectedId, false);
   }, [selectedId, fetchSelectedDetail]);
 
-  // Live Supabase Realtime synchronization when authorized manager session is active
+  // Refetch on tab focus / visibility return so voice-created or cancelled orders show immediately
+  useEffect(() => {
+    const syncNow = () => {
+      if (document.visibilityState === 'visible') {
+        void fetchOrdersAndStats(true);
+        if (selectedId) {
+          void fetchSelectedDetail(selectedId, true);
+        }
+      }
+    };
+    window.addEventListener('focus', syncNow);
+    document.addEventListener('visibilitychange', syncNow);
+    return () => {
+      window.removeEventListener('focus', syncNow);
+      document.removeEventListener('visibilitychange', syncNow);
+    };
+  }, [selectedId, fetchOrdersAndStats, fetchSelectedDetail]);
+
+  // Live Supabase Realtime synchronization across orders + audit_logs
   useEffect(() => {
     const sb = supabase;
-    if (!sb || !authenticated) {
+    if (!sb || !authenticated || !accessToken) {
       setRealtimeActive(false);
       return;
     }
 
+    const syncAll = () => {
+      void fetchOrdersAndStats(true);
+      if (selectedId) {
+        void fetchSelectedDetail(selectedId, true);
+      }
+    };
+
     const channel = sb
-      .channel('manager-orders-sync')
-      .on(
-        'postgres_changes',
-        { event: '*', schema: 'public', table: 'orders' },
-        () => {
-          void fetchOrdersAndStats();
-          if (selectedId) {
-            void fetchSelectedDetail(selectedId);
-          }
-        },
-      )
+      .channel(`manager-orders-sync-${accessToken.slice(-8)}`)
+      .on('postgres_changes', { event: '*', schema: 'public', table: 'orders' }, syncAll)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'audit_logs' }, syncAll)
       .subscribe((status) => {
         setRealtimeActive(status === 'SUBSCRIBED');
       });
@@ -165,7 +197,20 @@ export function OrdersPage() {
       setRealtimeActive(false);
       void sb.removeChannel(channel);
     };
-  }, [authenticated, selectedId, fetchOrdersAndStats, fetchSelectedDetail]);
+  }, [authenticated, accessToken, selectedId, fetchOrdersAndStats, fetchSelectedDetail]);
+
+  // Reliable polling fallback when Realtime WS is unavailable, plus periodic consistency sync
+  useEffect(() => {
+    const intervalMs = realtimeActive ? 15000 : 5000;
+    const timer = window.setInterval(() => {
+      if (document.visibilityState !== 'visible') return;
+      void fetchOrdersAndStats(true);
+      if (selectedId) {
+        void fetchSelectedDetail(selectedId, true);
+      }
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [realtimeActive, selectedId, fetchOrdersAndStats, fetchSelectedDetail]);
 
   return (
     <div className="space-y-6">
@@ -179,21 +224,33 @@ export function OrdersPage() {
             Manager Order Console
           </h1>
           <p className="mt-1 text-sm text-[#9A9A8A]">
-            Create, verify, track, edit, and audit orders synchronized with Sam&apos;s live voice
+            Create, verify, track, edit, and audit orders synchronized with Aria&apos;s live voice
             tools.
+            {lastSyncedAt && (
+              <span className="ml-2 font-mono text-[10px] text-[#9A9A8A]">
+                • Synced {lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              </span>
+            )}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          {realtimeActive && (
+          {realtimeActive ? (
             <span className="inline-flex items-center gap-1.5 border border-[#24221F]/30 bg-[#FFFFFF] px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-[#24221F]">
               <Radio className="h-3 w-3 text-[#A34B3D]" />
               Realtime Sync
             </span>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 border border-[#D7C7B5] bg-[#FFFFFF] px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
+              Auto-Sync (5s)
+            </span>
           )}
           <button
             type="button"
-            onClick={() => void fetchOrdersAndStats()}
+            onClick={() => {
+              void fetchOrdersAndStats(false);
+              if (selectedId) void fetchSelectedDetail(selectedId, true);
+            }}
             className="inline-flex items-center gap-1.5 border border-[#D7C7B5] bg-[#FFFFFF] px-3.5 py-2 text-xs font-medium text-[#24221F] hover:border-[#24221F]"
           >
             <RefreshCw className="h-3.5 w-3.5" />

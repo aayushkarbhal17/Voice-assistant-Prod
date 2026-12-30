@@ -15,6 +15,7 @@ from app.main import app
 from app.models.call import Call
 from app.services import order_service, seed_service, supabase_service
 from app.services.policy_engine import PolicyEngine
+from app.services.product_service import CANONICAL_PRODUCTS
 from app.services.tool_service import ToolCallingService
 
 
@@ -141,6 +142,10 @@ class FakeSupabaseClient:
             "orders": [dict(o) for o in initial_orders],
             "order_items": [],
             "audit_logs": [],
+            "products": [
+                {**dict(p), "id": str(uuid.uuid4()), "created_at": datetime.now(timezone.utc).isoformat()}
+                for p in CANONICAL_PRODUCTS
+            ],
             "managers": [dict(m) for m in managers],
         }
         self.auth = FakeSupabaseAuth(users_by_token)
@@ -328,10 +333,12 @@ def test_manager_order_lifecycle_audit_and_sam_supabase_tools():
         assert len(search_res.json()) == 1
         assert search_res.json()[0]["order_id"] == new_order_num
 
-        # 3. Verify all 6 Gemini tools are declared properly
+        # 3. Verify all 9 Gemini tools are declared properly
         tools = ToolCallingService.get_gemini_tools()
         declared_names = {d.name for t in tools for d in (t.function_declarations or [])}
         assert declared_names == {
+            "get_products",
+            "create_order",
             "get_order_details",
             "get_customer_orders",
             "update_order_status",
@@ -456,7 +463,7 @@ def test_manager_order_lifecycle_audit_and_sam_supabase_tools():
         assert detail_after_sam["order"]["order_status"] == "Confirmed"
         assert "88 MG Road" in detail_after_sam["order"]["shipping_address"]
         actors = [log["actor"] for log in detail_after_sam["audit_logs"]]
-        assert "Sam" in actors
+        assert "Aria" in actors
         assert "manager:manager@auraskincare.com" in actors
 
         # 6. Manager transitions order to Shipped with tracking -> Sam can no longer modify or cancel!
@@ -509,6 +516,207 @@ def test_manager_order_lifecycle_audit_and_sam_supabase_tools():
             assert shipped_cancel["error_code"] == "CANCELLATION_NOT_ALLOWED"
 
         assert len(fake_sb.store["audit_logs"]) >= 4
+    finally:
+        supabase_service.set_client_override(None)
+
+
+def test_aria_voice_order_creation_cancellation_idempotency_and_db_failure(monkeypatch):
+    """End-to-end integration test covering all 9 Aria <-> Supabase <-> Manager Dashboard scenarios."""
+    client, SessionLocal, fake_sb = _setup_test_app_with_supabase()
+    mgr_headers = {"Authorization": "Bearer valid-manager-token"}
+    try:
+        # 0. Catalog endpoint & get_products tool return real products
+        prod_http = client.get("/api/v1/products")
+        assert prod_http.status_code == 200
+        assert len(prod_http.json()) == 6
+
+        with SessionLocal() as db:
+            call = Call(language="en", status="active")
+            db.add(call)
+            db.commit()
+            db.refresh(call)
+
+            catalog_res = ToolCallingService.execute_tool(
+                db, call, "aria-prod-1", "get_products", {"search": "Serum", "available_only": True}
+            )
+            assert catalog_res["success"] is True
+            assert any(p["name"] == "Vitamin C Serum (30ml)" for p in catalog_res["products"])
+
+            # Unconfirmed order asks for explicit confirmation before touching DB
+            precheck = ToolCallingService.execute_tool(
+                db,
+                call,
+                "aria-ord-0",
+                "create_order",
+                {
+                    "customer_name": "Rhea Kapoor",
+                    "customer_phone": "9811122233",
+                    "shipping_address": "14 Pali Hill, Bandra West, Mumbai 400050",
+                    "products": [{"product_name": "Vitamin C Serum", "quantity": 2}],
+                    "payment_method": "COD",
+                    "customer_confirmed": False,
+                },
+            )
+            assert precheck["success"] is False
+            assert precheck["error_code"] == "CONFIRMATION_REQUIRED"
+            assert precheck["subtotal_inr"] == 1398.0
+            assert len(fake_sb.store["orders"]) == 2
+
+            # Scenario 1: Customer places an order -> Supabase insert succeeds
+            created_res = ToolCallingService.execute_tool(
+                db,
+                call,
+                "aria-ord-1",
+                "create_order",
+                {
+                    "customer_name": "Rhea Kapoor",
+                    "customer_phone": "9811122233",
+                    "shipping_address": "14 Pali Hill, Bandra West, Mumbai 400050",
+                    "products": [{"product_name": "Vitamin C Serum (30ml)", "quantity": 2}],
+                    "payment_method": "COD",
+                    "customer_confirmed": True,
+                },
+            )
+            assert created_res["success"] is True
+            assert created_res["created"] is True
+            created_num = created_res["order_number"]
+            assert created_num.startswith("AURA-")
+            assert created_res["total_amount"] == 1398.0
+            assert created_res["shipping_fee_inr"] == 0
+            assert len(fake_sb.store["orders"]) == 3
+            assert len(fake_sb.store["order_items"]) >= 1
+
+            # Scenario 9: Repeated create_order with DIFFERENT tool_call_id does NOT create duplicate order
+            repeat_res = ToolCallingService.execute_tool(
+                db,
+                call,
+                "aria-ord-2-retry",
+                "create_order",
+                {
+                    "customer_name": "Rhea Kapoor",
+                    "customer_phone": "9811122233",
+                    "shipping_address": "14 Pali Hill, Bandra West, Mumbai 400050",
+                    "products": [{"product_name": "Vitamin C Serum (30ml)", "quantity": 2}],
+                    "payment_method": "COD",
+                    "customer_confirmed": True,
+                },
+            )
+            assert repeat_res["success"] is True
+            assert repeat_res["already_created"] is True
+            assert repeat_res["order_number"] == created_num
+            assert len(fake_sb.store["orders"]) == 3
+
+        # Scenario 2: Newly created order appears in Manager Dashboard list & stats
+        mgr_list = client.get("/api/v1/manager/orders", headers=mgr_headers)
+        assert mgr_list.status_code == 200
+        assert any(o["order_id"] == created_num and o["customer_name"] == "Rhea Kapoor" for o in mgr_list.json())
+        mgr_stats = client.get("/api/v1/manager/orders/stats", headers=mgr_headers).json()
+        assert mgr_stats["total_orders"] == 3
+        assert mgr_stats["pending_orders"] == 1
+
+        with SessionLocal() as db:
+            call = db.query(Call).first()
+            # Scenario 3: Customer fetches their order details
+            detail_res = ToolCallingService.execute_tool(
+                db,
+                call,
+                "aria-get-1",
+                "get_order_details",
+                {"order_number": created_num, "customer_phone": "2233"},
+            )
+            assert detail_res["verified"] is True
+            assert detail_res["customer_name"] == "Rhea Kapoor"
+            assert detail_res["order_status"] == "Pending"
+
+            # Scenario 6: Customer cannot cancel ANOTHER customer's order (ORD-101 / ORD-103)
+            other_without_phone = ToolCallingService.execute_tool(
+                db,
+                call,
+                "aria-cancel-other-1",
+                "cancel_order",
+                {"order_number": "ORD-103", "customer_confirmed": True},
+            )
+            assert other_without_phone["cancelled"] is False
+            assert other_without_phone["error_code"] == "VERIFICATION_REQUIRED"
+
+            other_wrong_phone = ToolCallingService.execute_tool(
+                db,
+                call,
+                "aria-cancel-other-2",
+                "cancel_order",
+                {"order_number": "ORD-103", "customer_phone": "2233", "customer_confirmed": True},
+            )
+            assert other_wrong_phone["cancelled"] is False
+            assert other_wrong_phone["error_code"] == "VERIFICATION_FAILED"
+
+            # Scenario 7: Customer cannot cancel an ineligible order (ORD-101 is Out for Delivery)
+            ineligible_cancel = ToolCallingService.execute_tool(
+                db,
+                call,
+                "aria-cancel-ineligible",
+                "cancel_order",
+                {"order_number": "ORD-101", "customer_phone": "4321", "customer_confirmed": True},
+            )
+            assert ineligible_cancel["cancelled"] is False
+            assert ineligible_cancel["error_code"] == "CANCELLATION_NOT_ALLOWED"
+
+            # Scenario 4: Verified customer cancels their own Pending order -> Supabase status becomes Cancelled
+            # Re-verify Rhea's order or pass Rhea's phone
+            cancel_res = ToolCallingService.execute_tool(
+                db,
+                call,
+                "aria-cancel-own",
+                "cancel_order",
+                {
+                    "order_number": created_num,
+                    "customer_phone": "9811122233",
+                    "customer_confirmed": True,
+                    "reason": "Ordered wrong shade",
+                },
+            )
+            assert cancel_res["success"] is True
+            assert cancel_res["cancelled"] is True
+            assert cancel_res["new_status"] == "Cancelled"
+            assert cancel_res["cancelled_at"] is not None
+            assert cancel_res["cancellation_reason"] == "Ordered wrong shade"
+
+        # Scenario 5: Manager Dashboard & detail view reflect the Cancelled status & audit log
+        dash_detail = client.get(f"/api/v1/manager/orders/{created_num}", headers=mgr_headers).json()
+        assert dash_detail["order"]["order_status"] == "Cancelled"
+        assert dash_detail["order"]["cancellation_reason"] == "Ordered wrong shade"
+        assert dash_detail["order"]["cancelled_at"] is not None
+        assert any(a["action"] == "order_cancelled" and a["actor"] == "Aria" for a in dash_detail["audit_logs"])
+        cancelled_stats = client.get("/api/v1/manager/orders/stats", headers=mgr_headers).json()
+        assert cancelled_stats["cancelled_orders"] == 1
+        assert cancelled_stats["pending_orders"] == 0
+
+        # Scenario 8: Failed database operations are reported honestly to Aria
+        def broken_create_order(*_args, **_kwargs):
+            raise supabase_service.SupabaseServiceError("Simulated Postgres outage")
+
+        monkeypatch.setattr(supabase_service, "create_order", broken_create_order)
+        with SessionLocal() as db:
+            call2 = Call(language="en", status="active")
+            db.add(call2)
+            db.commit()
+            db.refresh(call2)
+
+            failed_db = ToolCallingService.execute_tool(
+                db,
+                call2,
+                "aria-db-fail",
+                "create_order",
+                {
+                    "customer_name": "Kiran Rao",
+                    "customer_phone": "9822233344",
+                    "shipping_address": "10 MG Road, Pune 411001",
+                    "products": [{"product_name": "Rose Toner (glass bottle)", "quantity": 1}],
+                    "payment_method": "Prepaid",
+                    "customer_confirmed": True,
+                },
+            )
+            assert failed_db["success"] is False
+            assert failed_db["error_code"] == "DATABASE_ERROR"
     finally:
         supabase_service.set_client_override(None)
 

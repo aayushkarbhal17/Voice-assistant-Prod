@@ -139,7 +139,7 @@ export function VoiceStudioPage() {
           </p>
           <h1 className="mt-1 font-serif text-3xl font-semibold text-[#24221F]">Voice Studio</h1>
           <p className="mt-1 text-sm text-[#9A9A8A]">
-            Configure Sam&apos;s live speed, tone, Gemini voice profile, language behaviour, and
+            Configure Aria&apos;s live speed, tone, Gemini voice profile, language behaviour, and
             policy-bounded instructions.
           </p>
         </div>

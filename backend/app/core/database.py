@@ -53,6 +53,9 @@ def run_safe_migrations(target_engine: Engine = engine) -> None:
             "total_amount": "FLOAT NOT NULL DEFAULT 0",
             "payment_status": "VARCHAR(24) NOT NULL DEFAULT 'Pending'",
             "shipping_address": "TEXT NOT NULL DEFAULT ''",
+            "cancelled_at": "DATETIME",
+            "cancellation_reason": "TEXT",
+            "idempotency_key": "VARCHAR(128)",
         },
     )
 

@@ -111,8 +111,83 @@ def map_supabase_order(row: dict[str, Any], items: list[dict[str, Any]] | None =
         "ordered_at": created_at,
         "created_at": created_at,
         "delivered_at": row.get("delivered_at"),
+        "cancelled_at": row.get("cancelled_at"),
+        "cancellation_reason": row.get("cancellation_reason"),
+        "idempotency_key": row.get("idempotency_key"),
         "updated_at": updated_at,
     }
+
+
+def _strip_missing_optional_columns(payload: dict[str, Any], err_text: str) -> dict[str, Any] | None:
+    """If Supabase migration 004 columns aren't applied yet (PGRST204), strip optional 004 fields cleanly."""
+    optional_cols = ("cancelled_at", "cancellation_reason", "idempotency_key")
+    lowered = err_text.lower()
+    if "pgrst204" not in lowered and "column" not in lowered and "schema cache" not in lowered:
+        return None
+    if not any(col in payload for col in optional_cols):
+        return None
+    return {k: v for k, v in payload.items() if k not in optional_cols}
+
+
+def _insert_audit_log_safe(client: Any, entry: dict[str, Any]) -> None:
+    """Insert an audit log row, tolerating pre-004 legacy actor_role check constraint."""
+    try:
+        client.table("audit_logs").insert(entry).execute()
+    except Exception as exc:
+        msg = str(exc)
+        if entry.get("actor_role") == "aria" and ("actor_role" in msg or "23514" in msg):
+            fallback = dict(entry)
+            fallback["actor_role"] = "sam"
+            client.table("audit_logs").insert(fallback).execute()
+            return
+        raise
+
+
+def list_products() -> list[dict[str, Any]] | None:
+    """Return rows from Supabase public.products, or None if table 004 is not migrated yet."""
+    client = get_client()
+    try:
+        resp = client.table("products").select("*").order("sku", desc=False).execute()
+        return resp.data or []
+    except Exception as exc:
+        msg = str(exc)
+        if "PGRST205" in msg or "42P01" in msg or "Could not find the table" in msg:
+            logger.info("Supabase public.products not migrated yet; falling back to local catalog.")
+            return None
+        logger.error("Supabase list_products failed: %s", exc)
+        raise SupabaseServiceError(f"Failed to query products in Supabase: {exc}") from exc
+
+
+def find_order_by_idempotency_key(idempotency_key: str) -> dict[str, Any] | None:
+    if not idempotency_key:
+        return None
+    client = get_client()
+    try:
+        resp = (
+            client.table("orders")
+            .select("*")
+            .eq("idempotency_key", idempotency_key)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        if not rows:
+            return None
+        row = rows[0]
+        items_resp = (
+            client.table("order_items")
+            .select("*")
+            .eq("order_id", row["id"])
+            .order("created_at", desc=False)
+            .execute()
+        )
+        return map_supabase_order(row, items=items_resp.data or None)
+    except Exception as exc:
+        msg = str(exc).lower()
+        if "idempotency_key" in msg or "pgrst204" in msg or "42703" in msg:
+            return None
+        logger.error("Supabase idempotency lookup failed: %s", exc)
+        raise SupabaseServiceError(f"Failed checking order idempotency in Supabase: {exc}") from exc
 
 
 def ping() -> tuple[bool, str]:
@@ -270,7 +345,11 @@ def list_orders(
     if payment_status and payment_status.strip().lower() != "all":
         query = query.eq("payment_status", payment_status.strip())
 
-    resp = query.execute()
+    try:
+        resp = query.execute()
+    except Exception as exc:
+        logger.error("Supabase list_orders failed: %s", exc)
+        raise SupabaseServiceError(f"Failed to list orders from Supabase: {exc}") from exc
     rows = [map_supabase_order(r) for r in (resp.data or [])]
 
     if search and search.strip():
@@ -296,37 +375,41 @@ def list_orders(
 
 def get_order_by_number(order_number: str) -> dict[str, Any] | None:
     client = get_client()
-    resp = (
-        client.table("orders")
-        .select("*")
-        .eq("order_number", order_number)
-        .limit(1)
-        .execute()
-    )
-    rows = resp.data or []
-    if not rows:
-        # Also tolerate hyphenless lookup (e.g. "AURA1025" if DB stored "AURA1025" or "AURA-1025")
-        compact = order_number.replace("-", "")
-        if compact != order_number:
-            resp2 = (
-                client.table("orders")
-                .select("*")
-                .eq("order_number", compact)
-                .limit(1)
-                .execute()
-            )
-            rows = resp2.data or []
-    if not rows:
-        return None
+    try:
+        resp = (
+            client.table("orders")
+            .select("*")
+            .eq("order_number", order_number)
+            .limit(1)
+            .execute()
+        )
+        rows = resp.data or []
+        if not rows:
+            # Also tolerate hyphenless lookup (e.g. "AURA1025" if DB stored "AURA1025" or "AURA-1025")
+            compact = order_number.replace("-", "")
+            if compact != order_number:
+                resp2 = (
+                    client.table("orders")
+                    .select("*")
+                    .eq("order_number", compact)
+                    .limit(1)
+                    .execute()
+                )
+                rows = resp2.data or []
+        if not rows:
+            return None
 
-    row = rows[0]
-    items_resp = (
-        client.table("order_items")
-        .select("*")
-        .eq("order_id", row["id"])
-        .order("created_at", desc=False)
-        .execute()
-    )
+        row = rows[0]
+        items_resp = (
+            client.table("order_items")
+            .select("*")
+            .eq("order_id", row["id"])
+            .order("created_at", desc=False)
+            .execute()
+        )
+    except Exception as exc:
+        logger.error("Supabase get_order_by_number(%s) failed: %s", order_number, exc)
+        raise SupabaseServiceError(f"Failed retrieving order '{order_number}' from Supabase: {exc}") from exc
     items = items_resp.data or None
     return map_supabase_order(row, items=items)
 
@@ -334,13 +417,17 @@ def get_order_by_number(order_number: str) -> dict[str, Any] | None:
 def get_orders_by_phone(digits: str) -> list[dict[str, Any]]:
     client = get_client()
     last4 = digits[-4:]
-    resp = (
-        client.table("orders")
-        .select("*")
-        .eq("phone_last4", last4)
-        .order("created_at", desc=True)
-        .execute()
-    )
+    try:
+        resp = (
+            client.table("orders")
+            .select("*")
+            .eq("phone_last4", last4)
+            .order("created_at", desc=True)
+            .execute()
+        )
+    except Exception as exc:
+        logger.error("Supabase get_orders_by_phone failed: %s", exc)
+        raise SupabaseServiceError(f"Failed retrieving customer orders from Supabase: {exc}") from exc
     candidates = resp.data or []
     if len(digits) >= 7:
         target_suffix = digits[-10:]
@@ -363,46 +450,62 @@ def create_order(
     actor_role: str = "manager",
 ) -> dict[str, Any]:
     client = get_client()
-    insert_resp = client.table("orders").insert(order_row).execute()
-    created_rows = insert_resp.data or []
-    if not created_rows:
-        raise SupabaseServiceError("Supabase did not return created order.")
-    created = created_rows[0]
-    order_uuid = created["id"]
+    payload = dict(order_row)
+    try:
+        try:
+            insert_resp = client.table("orders").insert(payload).execute()
+        except Exception as exc:
+            fallback = _strip_missing_optional_columns(payload, str(exc))
+            if fallback is not None:
+                logger.info("Retrying Supabase order insert without pre-004 optional columns")
+                insert_resp = client.table("orders").insert(fallback).execute()
+            else:
+                raise
 
-    item_rows = [
-        {
-            "order_id": order_uuid,
-            "product_name": item["product_name"],
-            "quantity": int(item["quantity"]),
-            "unit_price": float(item["unit_price"]),
-        }
-        for item in items
-    ]
-    inserted_items: list[dict[str, Any]] = []
-    if item_rows:
-        items_resp = client.table("order_items").insert(item_rows).execute()
-        inserted_items = items_resp.data or item_rows
+        created_rows = insert_resp.data or []
+        if not created_rows:
+            raise SupabaseServiceError("Supabase did not return created order.")
+        created = created_rows[0]
+        order_uuid = created["id"]
 
-    client.table("audit_logs").insert(
-        {
-            "order_id": order_uuid,
-            "order_number": created["order_number"],
-            "action": "order_created",
-            "previous_values": None,
-            "updated_values": {
-                "order_status": created["order_status"],
-                "payment_status": created["payment_status"],
-                "total_amount": created["total_amount"],
-                "products": items,
-                "shipping_address": created["shipping_address"],
+        item_rows = [
+            {
+                "order_id": order_uuid,
+                "product_name": item["product_name"],
+                "quantity": int(item["quantity"]),
+                "unit_price": float(item["unit_price"]),
+            }
+            for item in items
+        ]
+        inserted_items: list[dict[str, Any]] = []
+        if item_rows:
+            items_resp = client.table("order_items").insert(item_rows).execute()
+            inserted_items = items_resp.data or item_rows
+
+        _insert_audit_log_safe(
+            client,
+            {
+                "order_id": order_uuid,
+                "order_number": created["order_number"],
+                "action": "order_created",
+                "previous_values": None,
+                "updated_values": {
+                    "order_status": created["order_status"],
+                    "payment_status": created["payment_status"],
+                    "total_amount": created["total_amount"],
+                    "products": items,
+                    "shipping_address": created["shipping_address"],
+                },
+                "actor": actor,
+                "actor_role": actor_role,
             },
-            "actor": actor,
-            "actor_role": actor_role,
-        }
-    ).execute()
-
-    return map_supabase_order(created, items=inserted_items)
+        )
+        return map_supabase_order(created, items=inserted_items)
+    except SupabaseServiceError:
+        raise
+    except Exception as exc:
+        logger.error("Supabase create_order failed: %s", exc)
+        raise SupabaseServiceError(f"Failed creating order in Supabase: {exc}") from exc
 
 
 def update_order(
@@ -417,57 +520,80 @@ def update_order(
     items: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     client = get_client()
-    if updates:
-        resp = (
-            client.table("orders")
-            .update(updates)
-            .eq("id", order_uuid)
-            .execute()
-        )
-        rows = resp.data or []
-        if not rows:
-            raise SupabaseServiceError(f"Failed updating order '{order_number}' in Supabase.")
-        updated_row = rows[0]
-    else:
-        resp = client.table("orders").select("*").eq("id", order_uuid).limit(1).execute()
-        updated_row = resp.data[0]
+    try:
+        if updates:
+            try:
+                resp = (
+                    client.table("orders")
+                    .update(updates)
+                    .eq("id", order_uuid)
+                    .execute()
+                )
+            except Exception as exc:
+                fallback = _strip_missing_optional_columns(updates, str(exc))
+                if fallback is not None:
+                    logger.info("Retrying Supabase order update without pre-004 optional columns")
+                    resp = (
+                        client.table("orders")
+                        .update(fallback)
+                        .eq("id", order_uuid)
+                        .execute()
+                    )
+                else:
+                    raise
+            rows = resp.data or []
+            if not rows:
+                raise SupabaseServiceError(f"Failed updating order '{order_number}' in Supabase.")
+            updated_row = rows[0]
+        else:
+            resp = client.table("orders").select("*").eq("id", order_uuid).limit(1).execute()
+            updated_row = resp.data[0]
 
-    if items is not None:
-        client.table("order_items").delete().eq("order_id", order_uuid).execute()
-        item_rows = [
+        if items is not None:
+            client.table("order_items").delete().eq("order_id", order_uuid).execute()
+            item_rows = [
+                {
+                    "order_id": order_uuid,
+                    "product_name": item["product_name"],
+                    "quantity": int(item["quantity"]),
+                    "unit_price": float(item["unit_price"]),
+                }
+                for item in items
+            ]
+            if item_rows:
+                client.table("order_items").insert(item_rows).execute()
+
+        _insert_audit_log_safe(
+            client,
             {
                 "order_id": order_uuid,
-                "product_name": item["product_name"],
-                "quantity": int(item["quantity"]),
-                "unit_price": float(item["unit_price"]),
-            }
-            for item in items
-        ]
-        if item_rows:
-            client.table("order_items").insert(item_rows).execute()
-
-    client.table("audit_logs").insert(
-        {
-            "order_id": order_uuid,
-            "order_number": order_number,
-            "action": action,
-            "previous_values": previous_values,
-            "updated_values": updated_values,
-            "actor": actor,
-            "actor_role": actor_role,
-        }
-    ).execute()
-
-    return map_supabase_order(updated_row, items=items)
+                "order_number": order_number,
+                "action": action,
+                "previous_values": previous_values,
+                "updated_values": updated_values,
+                "actor": actor,
+                "actor_role": actor_role,
+            },
+        )
+        return map_supabase_order(updated_row, items=items)
+    except SupabaseServiceError:
+        raise
+    except Exception as exc:
+        logger.error("Supabase update_order(%s) failed: %s", order_number, exc)
+        raise SupabaseServiceError(f"Failed updating order '{order_number}' in Supabase: {exc}") from exc
 
 
 def list_audit_logs(order_number: str) -> list[dict[str, Any]]:
     client = get_client()
-    resp = (
-        client.table("audit_logs")
-        .select("*")
-        .eq("order_number", order_number)
-        .order("created_at", desc=True)
-        .execute()
-    )
-    return resp.data or []
+    try:
+        resp = (
+            client.table("audit_logs")
+            .select("*")
+            .eq("order_number", order_number)
+            .order("created_at", desc=True)
+            .execute()
+        )
+        return resp.data or []
+    except Exception as exc:
+        logger.error("Supabase list_audit_logs(%s) failed: %s", order_number, exc)
+        raise SupabaseServiceError(f"Failed reading audit logs from Supabase: {exc}") from exc

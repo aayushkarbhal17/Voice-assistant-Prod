@@ -27,6 +27,19 @@ PaymentStatusLiteral = Literal["Pending", "Paid", "Failed", "Refunded"]
 PaymentMethodLiteral = Literal["Prepaid", "COD"]
 
 
+class ProductOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str | None = None
+    sku: str
+    name: str
+    category: str = "Skincare"
+    price_inr: float
+    stock_quantity: int = 50
+    is_available: bool = True
+    description: str | None = None
+
+
 class OrderItemIn(BaseModel):
     product_name: str = Field(min_length=1, max_length=200)
     quantity: int = Field(ge=1, le=500)
@@ -92,6 +105,9 @@ class OrderOut(BaseModel):
     ordered_at: datetime
     created_at: datetime | None = None
     delivered_at: datetime | None = None
+    cancelled_at: datetime | None = None
+    cancellation_reason: str | None = None
+    idempotency_key: str | None = None
     updated_at: datetime
 
 

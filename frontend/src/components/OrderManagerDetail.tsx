@@ -172,6 +172,12 @@ export function OrderManagerDetail({
             Created {new Date(order.created_at || order.ordered_at).toLocaleString()} • Updated{' '}
             {new Date(order.updated_at).toLocaleString()}
           </p>
+          {currentStatus === 'Cancelled' && (order.cancelled_at || order.cancellation_reason) && (
+            <p className="mt-1 font-mono text-[11px] text-[#A34B3D]">
+              Cancelled{order.cancelled_at ? ` at ${new Date(order.cancelled_at).toLocaleString()}` : ''}
+              {order.cancellation_reason ? ` — Reason: ${order.cancellation_reason}` : ''}
+            </p>
+          )}
         </div>
 
         {canManage && (

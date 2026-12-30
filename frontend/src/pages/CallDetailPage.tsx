@@ -227,7 +227,7 @@ export function CallDetailPage() {
                       entry.speaker === 'aria' ? 'text-[#A34B3D] font-semibold' : 'text-[#24221F]'
                     }
                   >
-                    #{entry.id} • {entry.speaker === 'aria' ? 'Sam' : entry.speaker}
+                    #{entry.id} • {entry.speaker === 'aria' ? 'Aria' : entry.speaker}
                     {entry.interrupted ? ' (interrupted)' : ''}
                   </span>
                   <span>

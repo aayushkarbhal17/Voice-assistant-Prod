@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import { api } from '../api/client';
 import type {
@@ -9,7 +9,7 @@ import type {
   PaymentStatusType,
 } from '../types/api';
 
-const PRODUCT_PRESETS: Array<{ name: string; price: number }> = [
+const FALLBACK_PRODUCTS: Array<{ name: string; price: number }> = [
   { name: 'Vitamin C Serum (30ml)', price: 699 },
   { name: 'Hydrating Sunscreen SPF 50', price: 499 },
   { name: 'Green Tea Face Wash + Toner', price: 850 },
@@ -25,6 +25,8 @@ interface OrderCreateModalProps {
 }
 
 export function OrderCreateModal({ disabled, onClose, onCreated }: OrderCreateModalProps) {
+  const [catalogProducts, setCatalogProducts] =
+    useState<Array<{ name: string; price: number }>>(FALLBACK_PRODUCTS);
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
   const [customerEmail, setCustomerEmail] = useState('');
@@ -37,9 +39,25 @@ export function OrderCreateModal({ disabled, onClose, onCreated }: OrderCreateMo
   const [notes, setNotes] = useState('');
   const [items, setItems] = useState<
     Array<{ product_name: string; quantity: number; unit_price: number }>
-  >([{ product_name: PRODUCT_PRESETS[0].name, quantity: 1, unit_price: PRODUCT_PRESETS[0].price }]);
+  >([{ product_name: FALLBACK_PRODUCTS[0].name, quantity: 1, unit_price: FALLBACK_PRODUCTS[0].price }]);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    api
+      .listProducts({ available_only: true })
+      .then((rows) => {
+        if (!active || rows.length === 0) return;
+        setCatalogProducts(rows.map((p) => ({ name: p.name, price: p.price_inr })));
+      })
+      .catch(() => {
+        // Keep canonical presets if offline
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const subtotal = items.reduce(
     (sum, item) => sum + Math.max(1, item.quantity) * Math.max(0, item.unit_price),
@@ -56,7 +74,7 @@ export function OrderCreateModal({ disabled, onClose, onCreated }: OrderCreateMo
   };
 
   const handleSelectPreset = (idx: number, productName: string) => {
-    const preset = PRODUCT_PRESETS.find((p) => p.name === productName);
+    const preset = catalogProducts.find((p) => p.name === productName);
     updateItem(idx, {
       product_name: productName,
       unit_price: preset ? preset.price : items[idx].unit_price,
@@ -191,9 +209,9 @@ export function OrderCreateModal({ disabled, onClose, onCreated }: OrderCreateMo
                 setItems((prev) => [
                   ...prev,
                   {
-                    product_name: PRODUCT_PRESETS[1].name,
+                    product_name: (catalogProducts[1] || catalogProducts[0]).name,
                     quantity: 1,
-                    unit_price: PRODUCT_PRESETS[1].price,
+                    unit_price: (catalogProducts[1] || catalogProducts[0]).price,
                   },
                 ])
               }
@@ -210,7 +228,7 @@ export function OrderCreateModal({ disabled, onClose, onCreated }: OrderCreateMo
                 <label className="block font-mono text-[10px] text-[#9A9A8A]">Product</label>
                 <select
                   value={
-                    PRODUCT_PRESETS.some((p) => p.name === item.product_name)
+                    catalogProducts.some((p) => p.name === item.product_name)
                       ? item.product_name
                       : '__custom__'
                   }
@@ -223,14 +241,14 @@ export function OrderCreateModal({ disabled, onClose, onCreated }: OrderCreateMo
                   }}
                   className="mt-1 w-full border border-[#D7C7B5] bg-[#FFFFFF] px-2.5 py-2 text-xs text-[#24221F] outline-none focus:border-[#24221F]"
                 >
-                  {PRODUCT_PRESETS.map((p) => (
+                  {catalogProducts.map((p) => (
                     <option key={p.name} value={p.name}>
                       {p.name} (₹{p.price})
                     </option>
                   ))}
                   <option value="__custom__">Custom Skincare Item...</option>
                 </select>
-                {!PRODUCT_PRESETS.some((p) => p.name === item.product_name) && (
+                {!catalogProducts.some((p) => p.name === item.product_name) && (
                   <input
                     type="text"
                     required

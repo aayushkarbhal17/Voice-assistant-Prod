@@ -47,18 +47,19 @@ VOICE_CATALOG: list[VoiceCatalogItem] = [
 ]
 
 
-LEGACY_GREETING_MESSAGE = (
-    "Hello, welcome to Aura Skincare. I am Aria—how may I assist you with your order today?"
+LEGACY_GREETING_MESSAGES = (
+    "Hello, welcome to Aura Skincare. I am Aria—how may I assist you with your order today?",
+    "Hi, I'm Sam from Aura Skincare. How can I help you today?",
 )
-DEFAULT_GREETING_MESSAGE = "Hi, I'm Sam from Aura Skincare. How can I help you today?"
+DEFAULT_GREETING_MESSAGE = "Hi, I'm Aria from Aura Skincare. How can I help you today?"
 
 
 def _normalize_legacy_settings(config: VoiceSettings) -> bool:
     changed = False
-    if config.agent_name == "Aria":
-        config.agent_name = "Sam"
+    if config.agent_name == "Sam":
+        config.agent_name = "Aria"
         changed = True
-    if config.greeting_message == LEGACY_GREETING_MESSAGE:
+    if config.greeting_message in LEGACY_GREETING_MESSAGES:
         config.greeting_message = DEFAULT_GREETING_MESSAGE
         changed = True
     if config.tone in LEGACY_TONE_MAP:
@@ -159,7 +160,7 @@ def update_manager_phone(db: Session, manager_phone: str) -> VoiceSettings:
 
 def reset_voice_settings(db: Session) -> VoiceSettings:
     config = get_voice_settings(db)
-    config.agent_name = "Sam"
+    config.agent_name = "Aria"
     config.brand_name = "Aura Skincare"
     config.is_active = True
     config.default_language = "auto"

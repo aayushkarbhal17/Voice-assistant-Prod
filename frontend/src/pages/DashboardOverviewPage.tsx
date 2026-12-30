@@ -8,14 +8,18 @@ import {
   RotateCcw,
   ArrowRight,
   Clock,
+  Package,
 } from 'lucide-react';
 import { api } from '../api/client';
-import type { DashboardMetrics } from '../types/api';
+import { useManagerAuth } from '../context/ManagerAuthContext';
+import type { DashboardMetrics, OrderStats } from '../types/api';
 import { MetricCard } from '../components/MetricCard';
 import { StatusBadge } from '../components/StatusBadge';
 
 export function DashboardOverviewPage() {
+  const { authenticated } = useManagerAuth();
   const [metrics, setMetrics] = useState<DashboardMetrics | null>(null);
+  const [orderStats, setOrderStats] = useState<OrderStats | null>(null);
   const [loading, setLoading] = useState(true);
   const [resetting, setResetting] = useState(false);
   const [banner, setBanner] = useState<string | null>(null);
@@ -24,17 +28,38 @@ export function DashboardOverviewPage() {
   const loadMetrics = useCallback(async () => {
     setError(null);
     try {
-      const m = await api.getDashboardMetrics();
+      const [m, stats] = await Promise.all([
+        api.getDashboardMetrics(),
+        authenticated ? api.getManagerOrderStats().catch(() => null) : Promise.resolve(null),
+      ]);
       setMetrics(m);
+      setOrderStats(stats);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : 'Failed to load dashboard metrics.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [authenticated]);
 
   useEffect(() => {
-    loadMetrics();
+    void loadMetrics();
+    const onFocus = () => {
+      if (document.visibilityState === 'visible') {
+        void loadMetrics();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    document.addEventListener('visibilitychange', onFocus);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') {
+        void loadMetrics();
+      }
+    }, 10000);
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      document.removeEventListener('visibilitychange', onFocus);
+      window.clearInterval(timer);
+    };
   }, [loadMetrics]);
 
   const handleResetDemo = async () => {
@@ -144,6 +169,64 @@ export function DashboardOverviewPage() {
           icon={Clock}
         />
       </div>
+
+      {/* Live Supabase Order Summary */}
+      {orderStats && (
+        <section className="border border-[#D7C7B5] bg-[#FFFFFF] p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D7C7B5] pb-3">
+            <div className="flex items-center gap-2">
+              <Package className="h-4 w-4 text-[#A34B3D]" />
+              <h2 className="font-serif text-xl font-semibold text-[#24221F]">
+                Live Order Fulfilment (Supabase)
+              </h2>
+            </div>
+            <Link
+              to="/dashboard/orders"
+              className="font-mono text-xs text-[#A34B3D] hover:underline"
+            >
+              Manage Orders →
+            </Link>
+          </div>
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6 text-xs">
+            <div className="border border-[#D7C7B5] bg-[#F1EDE5]/40 p-3">
+              <p className="font-mono text-[10px] uppercase text-[#9A9A8A]">Total Orders</p>
+              <p className="mt-1 font-serif text-2xl font-semibold text-[#24221F]">
+                {orderStats.total_orders}
+              </p>
+            </div>
+            <div className="border border-[#D7C7B5] bg-[#F1EDE5]/40 p-3">
+              <p className="font-mono text-[10px] uppercase text-[#9A9A8A]">Pending / Confirmed</p>
+              <p className="mt-1 font-serif text-2xl font-semibold text-[#24221F]">
+                {orderStats.pending_orders + orderStats.confirmed_orders}
+              </p>
+            </div>
+            <div className="border border-[#D7C7B5] bg-[#F1EDE5]/40 p-3">
+              <p className="font-mono text-[10px] uppercase text-[#9A9A8A]">Processing</p>
+              <p className="mt-1 font-serif text-2xl font-semibold text-[#24221F]">
+                {orderStats.processing_orders}
+              </p>
+            </div>
+            <div className="border border-[#D7C7B5] bg-[#F1EDE5]/40 p-3">
+              <p className="font-mono text-[10px] uppercase text-[#9A9A8A]">In Transit</p>
+              <p className="mt-1 font-serif text-2xl font-semibold text-[#24221F]">
+                {orderStats.shipped_orders + orderStats.out_for_delivery_orders}
+              </p>
+            </div>
+            <div className="border border-[#D7C7B5] bg-[#F1EDE5]/40 p-3">
+              <p className="font-mono text-[10px] uppercase text-[#9A9A8A]">Delivered</p>
+              <p className="mt-1 font-serif text-2xl font-semibold text-[#24221F]">
+                {orderStats.delivered_orders}
+              </p>
+            </div>
+            <div className="border border-[#D7C7B5] bg-[#F1EDE5]/40 p-3">
+              <p className="font-mono text-[10px] uppercase text-[#A34B3D]">Cancelled</p>
+              <p className="mt-1 font-serif text-2xl font-semibold text-[#A34B3D]">
+                {orderStats.cancelled_orders}
+              </p>
+            </div>
+          </div>
+        </section>
+      )}
 
       {/* Main Grid: Recent Activity + Intents + Follow-up */}
       <div className="grid gap-6 lg:grid-cols-12">

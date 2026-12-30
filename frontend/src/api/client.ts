@@ -15,6 +15,7 @@ import type {
   OrderDetailResponse,
   OrderStats,
   OrderUpdatePayload,
+  ProductCatalogItem,
   ResetDemoResponse,
   ToneOption,
   VoiceCatalogItem,
@@ -182,6 +183,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const api = {
   getHealth: () => request<HealthResponse>('/health'),
+
+  listProducts: (params?: { search?: string; available_only?: boolean }) => {
+    const query = new URLSearchParams();
+    if (params?.search?.trim()) query.set('search', params.search.trim());
+    if (params?.available_only) query.set('available_only', 'true');
+    const qs = query.toString();
+    return request<ProductCatalogItem[]>(`/products${qs ? `?${qs}` : ''}`);
+  },
 
   listOrders: (params?: { status?: string; search?: string }) => {
     const query = new URLSearchParams();

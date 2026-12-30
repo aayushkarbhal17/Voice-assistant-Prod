@@ -3,8 +3,9 @@ import uuid
 from sqlalchemy.orm import Session
 
 from app.models.call import Call, CallQualityReview, ToolCallLog, TranscriptEntry
-from app.models.order import Order, OrderAuditLog, OrderItem
+from app.models.order import Order, OrderAuditLog, OrderItem, Product
 from app.models.voice_settings import VoiceSettings
+from app.services.product_service import CANONICAL_PRODUCTS
 
 
 def _seed_orders_payload(now: datetime) -> list[dict]:
@@ -203,8 +204,13 @@ def _backfill_existing_sqlite_orders(db: Session) -> None:
 
 
 def ensure_initial_data(db: Session) -> None:
-    """Seed initial Aura Skincare orders and default VoiceSettings if empty."""
+    """Seed initial Aura Skincare orders, products, and default VoiceSettings if empty."""
     now = datetime.now(timezone.utc)
+
+    existing_skus = {p.sku for p in db.query(Product).all()}
+    for prod in CANONICAL_PRODUCTS:
+        if prod["sku"] not in existing_skus:
+            db.add(Product(**prod))
 
     if db.query(Order).count() == 0:
         _seed_order_records(db, now)
@@ -228,9 +234,12 @@ def reset_demo_data(db: Session) -> dict[str, int | bool]:
     db.query(OrderAuditLog).delete()
     db.query(OrderItem).delete()
     db.query(Order).delete()
+    db.query(Product).delete()
     db.query(VoiceSettings).delete()
     db.flush()
 
+    for prod in CANONICAL_PRODUCTS:
+        db.add(Product(**prod))
     _seed_order_records(db, now)
     db.add(VoiceSettings(id=1))
     db.commit()

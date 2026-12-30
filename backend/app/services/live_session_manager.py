@@ -114,6 +114,7 @@ class LiveCallBridge:
         self._gemini_send_lock = asyncio.Lock()
         self._in_tool_execution = False
         self._handoff_bridged = False
+        self._awaiting_manager_handoff = False
         self._handoff_event = asyncio.Event()
         self._manager_ws: WebSocket | None = None
         self._manager_stream_sid: str | None = None
@@ -122,19 +123,25 @@ class LiveCallBridge:
         """Bridge the active customer WebSocket audio directly to Twilio Media Stream and exit Gemini."""
         self._manager_ws = manager_ws
         self._manager_stream_sid = stream_sid
+        self._awaiting_manager_handoff = False
         self._handoff_bridged = True
         self._handoff_event.set()
+        logger.info(
+            "[handoff call=%s] stage=bridge_established stream_sid=%s",
+            self.call_id,
+            stream_sid,
+        )
         with SessionLocal() as db:
             entry_out = self._record_transcript(
                 db,
                 "system",
-                "Manager answered and accepted transfer. Sam exited; customer and manager are connected directly.",
+                "Manager answered and accepted transfer. Aria exited; customer and manager are connected directly.",
             )
         await self.send_json_safe({"type": "transcript", "entry": entry_out})
         await self.send_json_safe(
             {
                 "type": "handoff_connected",
-                "message": "Connected directly with our manager. Sam has left the call.",
+                "message": "Connected directly with our manager. Aria has left the call.",
             }
         )
         await self.send_json_safe({"type": "aria_state", "state": "speaking"})
@@ -155,7 +162,8 @@ class LiveCallBridge:
         self.closed = True
 
     async def notify_handoff_failed(self, reason: str) -> None:
-        """Notify customer UI and ask Sam to deliver the manager-unavailable fallback cleanly."""
+        """Notify customer UI and ask Aria to deliver the manager-unavailable fallback cleanly."""
+        self._awaiting_manager_handoff = False
         if self.closed or self._handoff_bridged:
             return
         await self._emit_diag("manager_handoff_failed", reason)
@@ -323,7 +331,7 @@ class LiveCallBridge:
             voice_settings = settings_service.get_voice_settings(db)
             if not voice_settings.is_active:
                 await self.send_json_safe(
-                    {"type": "error", "code": "AGENT_PAUSED", "detail": "Sam is currently paused by the manager."}
+                    {"type": "error", "code": "AGENT_PAUSED", "detail": "Aria is currently paused by the manager."}
                 )
                 await self.websocket.close()
                 return
@@ -459,7 +467,7 @@ class LiveCallBridge:
                 )
 
                 if self._handoff_bridged and handoff_task in done:
-                    logger.info("[call=%s] Manager bridge established; Sam exiting Gemini session", self.call_id)
+                    logger.info("[call=%s] Manager bridge established; Aria exiting Gemini session", self.call_id)
                     for task in pending:
                         if task is not client_task:
                             task.cancel()
@@ -495,7 +503,7 @@ class LiveCallBridge:
                     for task in pending:
                         task.cancel()
 
-            # Outside `async with client.aio.live.connect`: Sam has exited cleanly.
+            # Outside `async with client.aio.live.connect`: Aria has exited cleanly.
             # Keep the customer<->manager audio bridge alive until either party disconnects.
             if self._handoff_bridged and not self.closed:
                 try:
@@ -732,6 +740,9 @@ class LiveCallBridge:
 
                             if fc.name in ("transfer_to_human", "request_manager_handoff") and result.get("handoff"):
                                 await self.send_json_safe({"type": "handoff", "details": result["handoff"]})
+                            if fc.name == "request_manager_handoff" and result.get("call_initiated"):
+                                self._awaiting_manager_handoff = True
+                                self._last_customer_activity_monotonic = time.monotonic()
 
                             function_responses.append(
                                 types.FunctionResponse(
@@ -858,8 +869,11 @@ class LiveCallBridge:
         checkin_after = max(5, settings.silence_checkin_seconds)
         end_after = max(checkin_after + 5, settings.silence_end_seconds)
 
-        while not self.closed:
+        while not self.closed and not self._handoff_bridged:
             await asyncio.sleep(2.0)
+            if self._awaiting_manager_handoff:
+                self._last_customer_activity_monotonic = time.monotonic()
+                continue
             elapsed = time.monotonic() - self._last_customer_activity_monotonic
 
             if elapsed >= checkin_after and not self._silence_checkin_sent:
@@ -943,7 +957,7 @@ class LiveCallBridge:
             if not call.summary:
                 aria_turns = [t for t in transcripts if t.speaker == "aria"]
                 if aria_turns:
-                    call.summary = f"Intent: {intent.replace('_', ' ')}. {len(aria_turns)} Sam turn(s) recorded."
+                    call.summary = f"Intent: {intent.replace('_', ' ')}. {len(aria_turns)} Aria turn(s) recorded."
             if call.ended_at is None:
                 now = datetime.now(timezone.utc)
                 started = (

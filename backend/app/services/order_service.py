@@ -230,6 +230,9 @@ def _sqlite_order_to_out(db: Session, order: Order) -> OrderOut:
         ordered_at=order.ordered_at,
         created_at=order.ordered_at,
         delivered_at=order.delivered_at,
+        cancelled_at=order.cancelled_at,
+        cancellation_reason=order.cancellation_reason,
+        idempotency_key=order.idempotency_key,
         updated_at=order.updated_at,
     )
 
@@ -363,6 +366,16 @@ def list_audit_logs(db: Session, order_ref: str) -> list[OrderAuditLogOut]:
     return [OrderAuditLogOut.model_validate(l) for l in logs]
 
 
+def find_order_by_idempotency_key(db: Session, idempotency_key: str) -> OrderOut | None:
+    if not idempotency_key:
+        return None
+    if supabase_service.is_enabled():
+        row = supabase_service.find_order_by_idempotency_key(idempotency_key)
+        return OrderOut.model_validate(row) if row is not None else None
+    order = db.query(Order).filter(Order.idempotency_key == idempotency_key).first()
+    return _sqlite_order_to_out(db, order) if order is not None else None
+
+
 def generate_unique_order_number(db: Session) -> str:
     existing = {o.order_id.upper() for o in list_orders(db)}
     max_num = 1000
@@ -389,7 +402,13 @@ def create_order(
     payload: OrderCreateRequest,
     actor: str,
     actor_role: str = "manager",
+    idempotency_key: str | None = None,
 ) -> OrderOut:
+    if idempotency_key:
+        existing_dup = find_order_by_idempotency_key(db, idempotency_key)
+        if existing_dup is not None:
+            return existing_dup
+
     phone_digits = normalize_phone_digits(payload.customer_phone)
     if not phone_digits or len(phone_digits) < 10:
         raise OrderValidationError("Customer phone number must contain at least 10 digits.")
@@ -439,6 +458,7 @@ def create_order(
             "tracking_number": payload.tracking_number.strip() if payload.tracking_number else None,
             "notes": payload.notes.strip() if payload.notes else None,
             "delivered_at": delivered_at.isoformat() if delivered_at else None,
+            "idempotency_key": idempotency_key,
         }
         created = supabase_service.create_order(row, items=items, actor=actor, actor_role=actor_role)
         return OrderOut.model_validate(created)
@@ -465,6 +485,7 @@ def create_order(
         delivery_notes=payload.notes.strip() if payload.notes else None,
         ordered_at=now,
         delivered_at=delivered_at,
+        idempotency_key=idempotency_key,
     )
     db.add(order)
     for item in items:
@@ -672,6 +693,11 @@ def _apply_sqlite_update(
     if "delivered_at" in updates:
         val = updates["delivered_at"]
         order.delivered_at = datetime.fromisoformat(val) if isinstance(val, str) else val
+    if "cancelled_at" in updates:
+        val = updates["cancelled_at"]
+        order.cancelled_at = datetime.fromisoformat(val) if isinstance(val, str) else val
+    if "cancellation_reason" in updates:
+        order.cancellation_reason = updates["cancellation_reason"]
     if items is not None:
         order.product_name = _summarize_products(items)
         order.products_json = items
@@ -719,7 +745,7 @@ def update_order_status(
     existing = get_order_by_id(db, order_ref)
     current_status = existing.order_status or existing.status
 
-    if actor_role == "sam":
+    if actor_role in ("aria", "sam"):
         if not PolicyEngine.is_valid_customer_transition(current_status, new_status):
             raise OrderValidationError(
                 f"Order {existing.order_id} is '{current_status}' and cannot be updated to '{new_status}' via self-service."
@@ -798,13 +824,21 @@ def cancel_order(
             "Cancellation is only permitted before dispatch (Pending, Confirmed, or Processing)."
         )
 
-    updates: dict[str, Any] = {"order_status": "Cancelled"}
+    now = datetime.now(timezone.utc)
+    cleaned_reason = reason.strip() if reason and reason.strip() else "Customer requested cancellation"
+    updates: dict[str, Any] = {
+        "order_status": "Cancelled",
+        "cancelled_at": now.isoformat(),
+        "cancellation_reason": cleaned_reason,
+    }
     prev = {"order_status": current_status}
-    new_vals: dict[str, Any] = {"order_status": "Cancelled"}
-    if reason and reason.strip():
-        note_prefix = f"{existing.notes} | " if existing.notes else ""
-        updates["notes"] = f"{note_prefix}Cancelled ({actor}): {reason.strip()}"
-        new_vals["cancellation_reason"] = reason.strip()
+    new_vals: dict[str, Any] = {
+        "order_status": "Cancelled",
+        "cancelled_at": now.isoformat(),
+        "cancellation_reason": cleaned_reason,
+    }
+    note_prefix = f"{existing.notes} | " if existing.notes else ""
+    updates["notes"] = f"{note_prefix}Cancelled ({actor}): {cleaned_reason}"
 
     if supabase_service.is_enabled():
         updated = supabase_service.update_order(
@@ -836,7 +870,7 @@ def update_customer_information(
     db: Session,
     order_ref: str,
     actor: str,
-    actor_role: str = "sam",
+    actor_role: str = "aria",
     shipping_address: str | None = None,
     customer_email: str | None = None,
     notes: str | None = None,

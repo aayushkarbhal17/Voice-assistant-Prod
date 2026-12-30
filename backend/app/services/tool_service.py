@@ -1,10 +1,20 @@
+import hashlib
+import json
 import logging
 from typing import Any
 from google.genai import types
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models.call import Call, ToolCallLog
-from app.services import escalation_service, order_service, settings_service, telephony_service
+from app.schemas.order import OrderCreateRequest, OrderItemIn
+from app.services import (
+    escalation_service,
+    order_service,
+    product_service,
+    settings_service,
+    telephony_service,
+)
 from app.services.escalation_service import DuplicateEscalationError
 from app.services.order_service import (
     OrderNotFoundError,
@@ -12,6 +22,8 @@ from app.services.order_service import (
     OrderVerificationError,
 )
 from app.services.policy_engine import PolicyEngine
+from app.services.product_service import ProductResolutionError
+from app.services.supabase_service import SupabaseServiceError
 
 logger = logging.getLogger("aria.tools")
 
@@ -34,11 +46,92 @@ _PHONE_ARG_ALIASES = (
 
 
 class ToolCallingService:
-    """Server-side validated tool execution for Sam's Gemini Live conversations."""
+    """Server-side validated tool execution for Aria's Gemini Live conversations."""
 
     @staticmethod
     def get_gemini_tools() -> list[types.Tool]:
         declarations = [
+            types.FunctionDeclaration(
+                name="get_products",
+                description=(
+                    "Retrieve available Aura Skincare products, SKUs, stock availability, and official INR prices "
+                    "from the database. Call this whenever a customer asks what products are sold, asks prices, or wants to place an order."
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "search": types.Schema(
+                            type=types.Type.STRING,
+                            description="Optional keyword filter (e.g. 'serum', 'sunscreen', 'toner').",
+                        ),
+                        "available_only": types.Schema(
+                            type=types.Type.BOOLEAN,
+                            description="If true, only return in-stock available products.",
+                        ),
+                    },
+                ),
+            ),
+            types.FunctionDeclaration(
+                name="create_order",
+                description=(
+                    "Place a new Aura Skincare order in Supabase PostgreSQL. "
+                    "First collect customer_name, full 10-digit customer_phone, complete shipping_address, products with quantities, "
+                    "and payment_method (Prepaid or COD up to ₹2500). Repeat the summary and get explicit confirmation "
+                    "(customer_confirmed=true) before finalizing insertion."
+                ),
+                parameters=types.Schema(
+                    type=types.Type.OBJECT,
+                    properties={
+                        "customer_name": types.Schema(
+                            type=types.Type.STRING,
+                            description="Customer full name.",
+                        ),
+                        "customer_phone": types.Schema(
+                            type=types.Type.STRING,
+                            description="Customer 10-digit mobile phone number.",
+                        ),
+                        "shipping_address": types.Schema(
+                            type=types.Type.STRING,
+                            description="Full delivery street address, city, state, and PIN code.",
+                        ),
+                        "products": types.Schema(
+                            type=types.Type.ARRAY,
+                            description="List of ordered Aura Skincare items and quantities.",
+                            items=types.Schema(
+                                type=types.Type.OBJECT,
+                                properties={
+                                    "product_name": types.Schema(
+                                        type=types.Type.STRING,
+                                        description="Exact product name or SKU from get_products.",
+                                    ),
+                                    "quantity": types.Schema(
+                                        type=types.Type.INTEGER,
+                                        description="Positive integer quantity.",
+                                    ),
+                                },
+                                required=["product_name", "quantity"],
+                            ),
+                        ),
+                        "payment_method": types.Schema(
+                            type=types.Type.STRING,
+                            description="Prepaid or COD (COD only allowed up to ₹2,500).",
+                        ),
+                        "customer_email": types.Schema(
+                            type=types.Type.STRING,
+                            description="Optional customer email address.",
+                        ),
+                        "notes": types.Schema(
+                            type=types.Type.STRING,
+                            description="Optional delivery instructions.",
+                        ),
+                        "customer_confirmed": types.Schema(
+                            type=types.Type.BOOLEAN,
+                            description="True ONLY after the customer explicitly confirmed the itemized total, shipping fee, and address.",
+                        ),
+                    },
+                    required=["customer_name", "customer_phone", "shipping_address", "products", "customer_confirmed"],
+                ),
+            ),
             types.FunctionDeclaration(
                 name="get_order_details",
                 description=(
@@ -229,7 +322,7 @@ class ToolCallingService:
                         ),
                         "customer_issue_summary": types.Schema(
                             type=types.Type.STRING,
-                            description="Factual summary of the customer's issue, verification state, and what Sam already checked.",
+                            description="Factual summary of the customer's issue, verification state, and what Aria already checked.",
                         ),
                         "order_number": types.Schema(
                             type=types.Type.STRING,
@@ -306,22 +399,49 @@ class ToolCallingService:
             sorted(args.keys()),
         )
 
-        if tool_name == "get_order_details":
-            result = cls._handle_get_order_details(db, call, args)
-        elif tool_name == "get_customer_orders":
-            result = cls._handle_get_customer_orders(db, call, args)
-        elif tool_name == "update_order_status":
-            result = cls._handle_update_order_status(db, call, args)
-        elif tool_name == "cancel_order":
-            result = cls._handle_cancel_order(db, call, args)
-        elif tool_name == "update_customer_information":
-            result = cls._handle_update_customer_information(db, call, args)
-        elif tool_name == "request_manager_handoff":
-            result = cls._handle_request_manager_handoff(db, call, args)
-        elif tool_name == "transfer_to_human":
-            result = cls._handle_transfer_to_human(db, call, args)
-        else:
-            result = {"success": False, "error": f"Unknown tool '{tool_name}'."}
+        try:
+            if tool_name == "get_products":
+                result = cls._handle_get_products(db, call, args)
+            elif tool_name == "create_order":
+                result = cls._handle_create_order(db, call, args)
+            elif tool_name == "get_order_details":
+                result = cls._handle_get_order_details(db, call, args)
+            elif tool_name == "get_customer_orders":
+                result = cls._handle_get_customer_orders(db, call, args)
+            elif tool_name == "update_order_status":
+                result = cls._handle_update_order_status(db, call, args)
+            elif tool_name == "cancel_order":
+                result = cls._handle_cancel_order(db, call, args)
+            elif tool_name == "update_customer_information":
+                result = cls._handle_update_customer_information(db, call, args)
+            elif tool_name == "request_manager_handoff":
+                result = cls._handle_request_manager_handoff(db, call, args)
+            elif tool_name == "transfer_to_human":
+                result = cls._handle_transfer_to_human(db, call, args)
+            else:
+                result = {"success": False, "error_code": "UNKNOWN_TOOL", "error": f"Unknown tool '{tool_name}'."}
+        except (SupabaseServiceError, SQLAlchemyError) as db_exc:
+            db.rollback()
+            logger.error("[call=%s] Database error during tool %s: %s", call.id, tool_name, db_exc)
+            result = {
+                "success": False,
+                "error_code": "DATABASE_ERROR",
+                "message": (
+                    "The order database could not complete that operation right now. "
+                    "Do NOT claim the action succeeded—inform the customer honestly and offer manager assistance."
+                ),
+            }
+        except Exception as exc:
+            db.rollback()
+            logger.exception("[call=%s] Unexpected error during tool %s: %s", call.id, tool_name, type(exc).__name__)
+            result = {
+                "success": False,
+                "error_code": "TOOL_EXECUTION_ERROR",
+                "message": (
+                    "That request failed due to an internal error. "
+                    "Do NOT claim it succeeded—inform the customer honestly and offer manager assistance."
+                ),
+            }
 
         success = bool(result.get("success", False) or result.get("verified", False))
         log_entry = ToolCallLog(
@@ -419,6 +539,272 @@ class ToolCallingService:
             "success": False,
             "error_code": "VERIFICATION_REQUIRED",
             "message": "Customer phone verification is required before modifying this order.",
+        }
+
+    @classmethod
+    def _handle_get_products(
+        cls, db: Session, call: Call, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        search = str(args.get("search") or "").strip() or None
+        available_only = bool(args.get("available_only", True))
+        products = product_service.list_products(db, search=search, available_only=available_only)
+        return {
+            "success": True,
+            "product_count": len(products),
+            "products": [
+                {
+                    "sku": p.sku,
+                    "name": p.name,
+                    "category": p.category,
+                    "price_inr": p.price_inr,
+                    "stock_quantity": p.stock_quantity,
+                    "is_available": p.is_available,
+                    "description": p.description,
+                }
+                for p in products
+            ],
+            "shipping_policy": (
+                f"Free shipping on orders ₹{PolicyEngine.FREE_SHIPPING_THRESHOLD_INR} and above; "
+                f"otherwise ₹{PolicyEngine.STANDARD_SHIPPING_FEE_INR} shipping."
+            ),
+            "cod_policy": f"Cash/UPI on Delivery (COD) available up to ₹{PolicyEngine.COD_MAX_AMOUNT_INR}.",
+        }
+
+    @classmethod
+    def _handle_create_order(
+        cls, db: Session, call: Call, args: dict[str, Any]
+    ) -> dict[str, Any]:
+        call.customer_intent = "order_creation"
+        customer_name = str(args.get("customer_name") or call.customer_name or "").strip()
+        raw_phone = cls._extract_raw_phone(args)
+        phone_digits = order_service.normalize_phone_digits(raw_phone)
+        shipping_address = str(args.get("shipping_address") or "").strip()
+        raw_payment = str(args.get("payment_method") or "Prepaid").strip()
+        payment_method = "COD" if raw_payment.upper() == "COD" else "Prepaid"
+        customer_email = str(args.get("customer_email") or "").strip() or None
+        notes = str(args.get("notes") or "").strip() or None
+        customer_confirmed = bool(args.get("customer_confirmed", False))
+        raw_products = args.get("products") or []
+
+        if len(customer_name) < 2:
+            return {
+                "success": False,
+                "created": False,
+                "error_code": "MISSING_CUSTOMER_NAME",
+                "message": "Customer full name is required before placing an order.",
+            }
+
+        if not phone_digits or len(phone_digits) < 10:
+            return {
+                "success": False,
+                "created": False,
+                "error_code": "MISSING_CUSTOMER_PHONE",
+                "message": "A full 10-digit registered mobile number is required to place an order.",
+            }
+
+        if len(shipping_address) < 8:
+            return {
+                "success": False,
+                "created": False,
+                "error_code": "MISSING_SHIPPING_ADDRESS",
+                "message": "A complete delivery shipping address (street, city, state, PIN) is required.",
+            }
+
+        if not isinstance(raw_products, list) or not raw_products:
+            return {
+                "success": False,
+                "created": False,
+                "error_code": "MISSING_PRODUCTS",
+                "message": "At least one Aura Skincare product and quantity is required. Call get_products if unsure.",
+            }
+
+        try:
+            resolved_items = product_service.resolve_catalog_items(db, raw_products)
+        except ProductResolutionError as exc:
+            return {
+                "success": False,
+                "created": False,
+                "error_code": "PRODUCT_VALIDATION_FAILED",
+                "message": str(exc),
+            }
+
+        subtotal = round(sum(i["quantity"] * i["unit_price"] for i in resolved_items), 2)
+        shipping_fee = PolicyEngine.calculate_shipping_fee(subtotal)
+        payable_total = round(subtotal + shipping_fee, 2)
+
+        if payment_method == "COD" and not PolicyEngine.is_cod_eligible(subtotal):
+            return {
+                "success": False,
+                "created": False,
+                "error_code": "COD_NOT_ELIGIBLE",
+                "subtotal_inr": subtotal,
+                "message": (
+                    f"Cash on Delivery is only available up to ₹{PolicyEngine.COD_MAX_AMOUNT_INR}. "
+                    f"This order subtotal is ₹{subtotal:.0f}, so please confirm Prepaid payment instead."
+                ),
+            }
+
+        if not customer_confirmed:
+            summary_items = ", ".join(f"{i['product_name']} x{i['quantity']}" for i in resolved_items)
+            return {
+                "success": False,
+                "created": False,
+                "error_code": "CONFIRMATION_REQUIRED",
+                "items": resolved_items,
+                "subtotal_inr": subtotal,
+                "shipping_fee_inr": shipping_fee,
+                "payable_total_inr": payable_total,
+                "payment_method": payment_method,
+                "shipping_address": shipping_address,
+                "message": (
+                    f"Please confirm with the customer before placing the order: {summary_items}, "
+                    f"subtotal ₹{subtotal:.0f}, shipping ₹{shipping_fee} (payable ₹{payable_total:.0f}, {payment_method}), "
+                    f"delivering to '{shipping_address}'. Then call create_order with customer_confirmed=true."
+                ),
+            }
+
+        # Deterministic idempotency signature so repeated Gemini tool retries never insert duplicate orders
+        canonical_items = sorted(
+            [
+                {
+                    "product_name": i["product_name"],
+                    "quantity": int(i["quantity"]),
+                    "unit_price": float(i["unit_price"]),
+                }
+                for i in resolved_items
+            ],
+            key=lambda x: x["product_name"],
+        )
+        sig_payload = json.dumps(
+            {
+                "call_id": call.id,
+                "phone": phone_digits[-10:],
+                "items": canonical_items,
+                "address": " ".join(shipping_address.lower().split()),
+                "payment_method": payment_method,
+            },
+            sort_keys=True,
+        )
+        idempotency_key = f"voice-{hashlib.sha256(sig_payload.encode('utf-8')).hexdigest()[:32]}"
+
+        existing_dup = order_service.find_order_by_idempotency_key(db, idempotency_key)
+        if existing_dup is None:
+            prior_create_logs = (
+                db.query(ToolCallLog)
+                .filter(
+                    ToolCallLog.call_id == call.id,
+                    ToolCallLog.tool_name == "create_order",
+                    ToolCallLog.success.is_(True),
+                    ToolCallLog.cancelled.is_(False),
+                )
+                .order_by(ToolCallLog.executed_at.desc())
+                .all()
+            )
+            for prev_log in prior_create_logs:
+                prev_res = prev_log.result or {}
+                if prev_res.get("_idempotency_key") == idempotency_key and prev_res.get("order_number"):
+                    existing_dup = order_service.get_order_by_id_or_none(db, str(prev_res["order_number"]))
+                    if existing_dup is not None:
+                        break
+        if existing_dup is not None:
+            logger.info(
+                "[call=%s] create_order idempotent hit order=%s",
+                call.id,
+                existing_dup.order_id,
+            )
+            call.verification_status = "verified"
+            call.order_id = existing_dup.order_id
+            call.customer_name = existing_dup.customer_name
+            call.resolution_status = "resolved"
+            return {
+                "success": True,
+                "created": False,
+                "already_created": True,
+                "order_id": existing_dup.order_id,
+                "order_number": existing_dup.order_id,
+                "id": existing_dup.id,
+                "customer_name": existing_dup.customer_name,
+                "products": [p.model_dump(exclude={"id"}) for p in existing_dup.products],
+                "total_amount": existing_dup.total_amount or existing_dup.amount_inr,
+                "shipping_fee_inr": existing_dup.shipping_fee_inr,
+                "payable_total_inr": (existing_dup.total_amount or existing_dup.amount_inr)
+                + existing_dup.shipping_fee_inr,
+                "payment_method": existing_dup.payment_method,
+                "payment_status": existing_dup.payment_status,
+                "order_status": existing_dup.order_status or existing_dup.status,
+                "shipping_address": existing_dup.shipping_address,
+                "created_at": (existing_dup.created_at or existing_dup.ordered_at).isoformat(),
+                "_idempotency_key": idempotency_key,
+                "message": f"Order {existing_dup.order_id} was already recorded in the database.",
+            }
+
+        try:
+            payload = OrderCreateRequest(
+                customer_name=customer_name,
+                customer_phone=phone_digits[-10:] if len(phone_digits) == 10 else raw_phone,
+                customer_email=customer_email,
+                products=[
+                    OrderItemIn(
+                        product_name=i["product_name"],
+                        quantity=i["quantity"],
+                        unit_price=i["unit_price"],
+                    )
+                    for i in resolved_items
+                ],
+                payment_method=payment_method,
+                payment_status="Pending",
+                order_status="Pending",
+                shipping_address=shipping_address,
+                notes=notes,
+            )
+            created = order_service.create_order(
+                db=db,
+                payload=payload,
+                actor="Aria",
+                actor_role="aria",
+                idempotency_key=idempotency_key,
+            )
+        except OrderValidationError as exc:
+            return {
+                "success": False,
+                "created": False,
+                "error_code": "ORDER_VALIDATION_FAILED",
+                "message": str(exc),
+            }
+
+        call.verification_status = "verified"
+        call.order_id = created.order_id
+        call.customer_name = created.customer_name
+        call.resolution_status = "resolved"
+
+        logger.info(
+            "[call=%s] create_order persisted order_number=%s total=%.2f",
+            call.id,
+            created.order_id,
+            created.total_amount or created.amount_inr,
+        )
+        return {
+            "success": True,
+            "created": True,
+            "already_created": False,
+            "order_id": created.order_id,
+            "order_number": created.order_id,
+            "id": created.id,
+            "customer_name": created.customer_name,
+            "products": [p.model_dump(exclude={"id"}) for p in created.products],
+            "total_amount": created.total_amount or created.amount_inr,
+            "shipping_fee_inr": created.shipping_fee_inr,
+            "payable_total_inr": (created.total_amount or created.amount_inr) + created.shipping_fee_inr,
+            "payment_method": created.payment_method,
+            "payment_status": created.payment_status,
+            "order_status": created.order_status or created.status,
+            "shipping_address": created.shipping_address,
+            "created_at": (created.created_at or created.ordered_at).isoformat(),
+            "_idempotency_key": idempotency_key,
+            "message": (
+                f"Order {created.order_id} has been placed and saved in the database "
+                f"(status: {created.order_status or created.status}, total ₹{created.total_amount:.0f})."
+            ),
         }
 
     @classmethod
@@ -637,9 +1023,9 @@ class ToolCallingService:
                 db=db,
                 order_ref=order.order_id,
                 new_status=new_status,
-                actor="Sam",
-                actor_role="sam",
-                notes=f"Updated by Sam: {reason}" if reason else None,
+                actor="Aria",
+                actor_role="aria",
+                notes=f"Updated by Aria: {reason}" if reason else None,
             )
         except OrderValidationError as exc:
             return {
@@ -720,8 +1106,8 @@ class ToolCallingService:
             updated, previous_status = order_service.cancel_order(
                 db=db,
                 order_ref=order.order_id,
-                actor="Sam",
-                actor_role="sam",
+                actor="Aria",
+                actor_role="aria",
                 reason=reason,
             )
         except OrderValidationError as exc:
@@ -748,7 +1134,10 @@ class ToolCallingService:
             "product_name": updated.product_name,
             "previous_status": previous_status,
             "new_status": updated.order_status or updated.status,
-            "message": f"Order {updated.order_id} ({updated.product_name}) has been cancelled.",
+            "order_status": updated.order_status or updated.status,
+            "cancelled_at": updated.cancelled_at.isoformat() if updated.cancelled_at else None,
+            "cancellation_reason": updated.cancellation_reason or reason,
+            "message": f"Order {updated.order_id} ({updated.product_name}) has been cancelled in the database.",
         }
 
     @classmethod
@@ -806,8 +1195,8 @@ class ToolCallingService:
             updated = order_service.update_customer_information(
                 db=db,
                 order_ref=order.order_id,
-                actor="Sam",
-                actor_role="sam",
+                actor="Aria",
+                actor_role="aria",
                 shipping_address=args.get("shipping_address"),
                 customer_email=args.get("customer_email"),
                 notes=args.get("notes"),
@@ -885,8 +1274,17 @@ class ToolCallingService:
         customer_consent = bool(args.get("customer_consent", False))
         passed_session_id = str(args.get("call_session_id") or "").strip()
 
+        logger.info(
+            "[handoff call=%s] stage=handoff_tool_invoked passed_session=%s order_number=%s consent=%s",
+            call.id,
+            passed_session_id or "-",
+            order_number or "-",
+            customer_consent,
+        )
+
         # 1. Explicit customer consent check
         if not customer_consent:
+            logger.info("[handoff call=%s] stage=consent_rejected", call.id)
             return {
                 "success": False,
                 "escalated": False,
@@ -897,6 +1295,8 @@ class ToolCallingService:
                     "\"I'm sorry I couldn't resolve this completely. Would you like me to connect you with our manager for further assistance?\""
                 ),
             }
+
+        logger.info("[handoff call=%s] stage=consent_received customer_consent=True", call.id)
 
         # 2. Validate active call session & reject arbitrary/inactive session IDs
         if call.ended_at is not None or call.status not in ("active", "pending_handoff"):
@@ -936,6 +1336,11 @@ class ToolCallingService:
                 "message": "Human manager handoff is currently disabled by operations.",
             }
         manager_phone = voice_settings.manager_phone
+        logger.info(
+            "[handoff call=%s] stage=manager_phone_resolved masked=****%s",
+            call.id,
+            manager_phone[-4:] if len(manager_phone) >= 4 else "****",
+        )
 
         # 4. Fetch verified customer phone if linked to a verified order
         customer_phone: str | None = None
@@ -1005,6 +1410,14 @@ class ToolCallingService:
                 telephony_call_sid=call_result.call_sid,
                 call_outcome=call_result.outcome,
             )
+            logger.info(
+                "[handoff call=%s escalation=%s] stage=final_handoff_status status=%s outcome=%s call_sid=%s",
+                call.id,
+                updated_esc.id,
+                updated_esc.status,
+                updated_esc.call_outcome,
+                updated_esc.telephony_call_sid,
+            )
             return {
                 "success": True,
                 "escalated": True,
@@ -1026,6 +1439,14 @@ class ToolCallingService:
             status="Failed",
             call_outcome=call_result.outcome,
         )
+        logger.warning(
+            "[handoff call=%s escalation=%s] stage=final_handoff_status status=%s outcome=%s twilio_code=%s",
+            call.id,
+            updated_esc.id,
+            updated_esc.status,
+            updated_esc.call_outcome,
+            call_result.twilio_error_code or "-",
+        )
         return {
             "success": False,
             "escalated": True,
@@ -1033,6 +1454,8 @@ class ToolCallingService:
             "escalation_id": updated_esc.id,
             "status": updated_esc.status,
             "error_code": "MANAGER_UNAVAILABLE",
+            "twilio_error_code": call_result.twilio_error_code,
+            "call_outcome": call_result.outcome,
             "reason": call_result.detail,
             "handoff": handoff_payload,
             "message": (
