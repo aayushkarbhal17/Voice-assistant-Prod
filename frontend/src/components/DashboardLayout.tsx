@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { NavLink, Outlet, Link } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
   Radio,
@@ -28,21 +28,49 @@ const NAV_ITEMS = [
 
 export function DashboardLayout() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const { pathname } = useLocation();
   const { authenticated, manager, signOut } = useManagerAuth();
+
+  useEffect(() => {
+    setMobileMenuOpen(false);
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setMobileMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [mobileMenuOpen]);
+
+  const activeLabel =
+    NAV_ITEMS.find((item) => (item.end ? pathname === item.to : pathname.startsWith(item.to)))
+      ?.label ?? 'Operations';
 
   const navContent = (
     <div className="flex h-full flex-col justify-between bg-[#24221F] text-[#F1EDE5]">
       <div>
-        <div className="border-b border-[#F1EDE5]/15 px-6 py-6">
-          <p className="font-mono text-[10px] uppercase tracking-[0.22em] text-[#9A9A8A]">
-            Aura Skincare
-          </p>
-          <p className="mt-1 font-serif text-2xl font-semibold tracking-tight text-[#F1EDE5]">
-            Aria Operations
-          </p>
+        <div className="flex items-center justify-between border-b border-[#F1EDE5]/12 px-5 py-5">
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#9A9A8A]">
+              Aura Skincare
+            </p>
+            <p className="mt-1 font-serif text-xl font-semibold tracking-tight text-[#F1EDE5]">
+              Aria Operations
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(false)}
+            className="rounded-[4px] border border-[#D7C7B5]/25 p-1.5 text-[#D7C7B5] hover:text-[#FFFFFF] lg:hidden"
+            aria-label="Close navigation drawer"
+          >
+            <X className="h-4 w-4" />
+          </button>
         </div>
 
-        <nav className="space-y-1 px-3 py-5">
+        <nav className="space-y-1 px-3 py-4" aria-label="Operations Console">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             return (
@@ -52,25 +80,25 @@ export function DashboardLayout() {
                 end={item.end}
                 onClick={() => setMobileMenuOpen(false)}
                 className={({ isActive }) =>
-                  `flex items-center gap-3 px-3.5 py-2.5 text-sm transition-colors border-l-2 ${
+                  `flex min-h-[40px] items-center gap-3 rounded-[4px] border-l-2 px-3 py-2 text-[13px] transition-colors duration-150 ${
                     isActive
-                      ? 'border-[#A34B3D] bg-[#F1EDE5]/10 text-[#FFFFFF] font-medium'
-                      : 'border-transparent text-[#D7C7B5] hover:bg-[#F1EDE5]/5 hover:text-[#FFFFFF]'
+                      ? 'border-[#A34B3D] bg-[#F1EDE5]/10 font-medium text-[#FFFFFF]'
+                      : 'border-transparent text-[#D7C7B5] hover:bg-[#F1EDE5]/6 hover:text-[#FFFFFF]'
                   }`
                 }
               >
-                <Icon className="h-4 w-4 shrink-0" />
-                <span>{item.label}</span>
+                <Icon className="h-4 w-4 shrink-0 opacity-85" />
+                <span className="truncate">{item.label}</span>
               </NavLink>
             );
           })}
         </nav>
       </div>
 
-      <div className="border-t border-[#F1EDE5]/15 p-4">
+      <div className="border-t border-[#F1EDE5]/12 p-4 space-y-3">
         <Link
           to="/"
-          className="flex items-center justify-between border border-[#D7C7B5]/30 bg-[#F1EDE5]/5 px-3.5 py-2.5 text-xs font-medium text-[#F1EDE5] transition-colors hover:border-[#A34B3D] hover:bg-[#A34B3D]/20"
+          className="flex min-h-[40px] items-center justify-between rounded-[4px] border border-[#D7C7B5]/25 bg-[#F1EDE5]/5 px-3 py-2 text-xs font-medium text-[#F1EDE5] transition-colors hover:border-[#A34B3D] hover:bg-[#A34B3D]/20"
         >
           <span className="flex items-center gap-2">
             <PhoneCall className="h-3.5 w-3.5 text-[#A34B3D]" />
@@ -78,20 +106,28 @@ export function DashboardLayout() {
           </span>
           <ArrowUpRight className="h-3.5 w-3.5 text-[#9A9A8A]" />
         </Link>
-        <p className="mt-3 px-1 font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
-          Gemini Live • Ready
-        </p>
+
+        <div className="flex items-center gap-2 px-1">
+          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+          <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#9A9A8A]">
+            Gemini Live • Ready
+          </p>
+        </div>
+
         {authenticated && manager && (
-          <div className="mt-3 flex items-center justify-between border-t border-[#F1EDE5]/10 pt-3">
-            <div className="min-w-0 pr-2">
-              <p className="truncate font-mono text-[10px] text-[#F1EDE5]">{manager.email}</p>
-              <p className="font-mono text-[9px] uppercase text-[#9A9A8A]">{manager.role}</p>
+          <div className="flex items-center justify-between gap-2 border-t border-[#F1EDE5]/10 pt-3">
+            <div className="min-w-0">
+              <p className="truncate font-mono text-[11px] text-[#F1EDE5]">{manager.email}</p>
+              <p className="font-mono text-[9px] uppercase tracking-wider text-[#9A9A8A]">
+                {manager.role}
+              </p>
             </div>
             <button
               type="button"
               onClick={() => void signOut()}
               title="Sign out"
-              className="border border-[#D7C7B5]/25 p-1.5 text-[#D7C7B5] hover:border-[#A34B3D] hover:text-[#FFFFFF]"
+              aria-label="Sign out"
+              className="shrink-0 rounded-[4px] border border-[#D7C7B5]/25 p-2 text-[#D7C7B5] transition-colors hover:border-[#A34B3D] hover:text-[#FFFFFF]"
             >
               <LogOut className="h-3.5 w-3.5" />
             </button>
@@ -107,32 +143,46 @@ export function DashboardLayout() {
         {navContent}
       </aside>
 
-      <header className="sticky top-0 z-30 flex items-center justify-between border-b border-[#D7C7B5] bg-[#24221F] px-4 py-3 text-[#F1EDE5] lg:hidden">
-        <div>
-          <p className="font-serif text-xl font-semibold">Aria Operations</p>
+      <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-[#24221F]/20 bg-[#24221F] px-4 text-[#F1EDE5] lg:hidden">
+        <div className="flex min-w-0 items-baseline gap-2.5">
+          <span className="font-serif text-lg font-semibold tracking-tight">Aria</span>
+          <span className="truncate font-mono text-[10px] uppercase tracking-[0.14em] text-[#9A9A8A]">
+            {activeLabel}
+          </span>
         </div>
         <button
           type="button"
-          onClick={() => setMobileMenuOpen((prev) => !prev)}
-          className="border border-[#D7C7B5]/30 p-2 text-[#F1EDE5]"
-          aria-label="Toggle navigation"
+          onClick={() => setMobileMenuOpen(true)}
+          className="flex h-10 w-10 items-center justify-center rounded-[4px] border border-[#D7C7B5]/25 text-[#F1EDE5] transition-colors hover:border-[#D7C7B5]/60"
+          aria-label="Open navigation menu"
+          aria-expanded={mobileMenuOpen}
         >
-          {mobileMenuOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+          <Menu className="h-4 w-4" />
         </button>
       </header>
 
-      {mobileMenuOpen && (
-        <div className="fixed inset-0 z-40 flex lg:hidden">
-          <div
-            className="fixed inset-0 bg-[#24221F]/60"
-            onClick={() => setMobileMenuOpen(false)}
-          />
-          <aside className="relative z-10 w-64">{navContent}</aside>
-        </div>
-      )}
+      {/* Smooth Mobile Navigation Drawer */}
+      <div
+        className={`fixed inset-0 z-40 lg:hidden transition-opacity duration-200 ${
+          mobileMenuOpen ? 'pointer-events-auto opacity-100' : 'pointer-events-none opacity-0'
+        }`}
+        aria-hidden={!mobileMenuOpen}
+      >
+        <div
+          className="fixed inset-0 bg-[#24221F]/55"
+          onClick={() => setMobileMenuOpen(false)}
+        />
+        <aside
+          className={`relative z-10 h-full w-72 max-w-[85vw] transition-transform duration-200 ease-out ${
+            mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
+          }`}
+        >
+          {navContent}
+        </aside>
+      </div>
 
-      <main className="flex-1 lg:pl-64">
-        <div className="mx-auto max-w-6xl px-4 py-8 sm:px-8">
+      <main className="min-w-0 flex-1 lg:pl-64">
+        <div className="mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
           <Outlet />
         </div>
       </main>

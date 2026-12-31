@@ -1,6 +1,13 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import { Plus, Trash2, X } from 'lucide-react';
 import { api } from '../api/client';
+import {
+  AlertBanner,
+  Button,
+  INPUT_CLASS,
+  LABEL_CLASS,
+  SELECT_CLASS,
+} from './ui';
 import type {
   OrderCreatePayload,
   OrderDetailResponse,
@@ -58,6 +65,14 @@ export function OrderCreateModal({ disabled, onClose, onCreated }: OrderCreateMo
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const subtotal = items.reduce(
     (sum, item) => sum + Math.max(1, item.quantity) * Math.max(0, item.unit_price),
@@ -129,306 +144,292 @@ export function OrderCreateModal({ disabled, onClose, onCreated }: OrderCreateMo
   };
 
   return (
-    <div className="border border-[#24221F] bg-[#FFFFFF] p-6 space-y-5">
-      <div className="flex items-start justify-between border-b border-[#D7C7B5] pb-3">
-        <div>
-          <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#A34B3D]">
-            New Order Entry
-          </p>
-          <h2 className="mt-1 font-serif text-2xl font-semibold text-[#24221F]">
-            Create Customer Order
-          </h2>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="border border-[#D7C7B5] p-1.5 text-[#9A9A8A] hover:border-[#24221F] hover:text-[#24221F]"
-          aria-label="Close create order form"
-        >
-          <X className="h-4 w-4" />
-        </button>
-      </div>
-
-      {error && (
-        <div className="border border-[#A34B3D] bg-[#A34B3D]/10 px-4 py-2.5 text-xs text-[#A34B3D]">
-          {error}
-        </div>
-      )}
-
-      <form onSubmit={handleSubmit} className="space-y-5">
-        <div className="grid gap-4 sm:grid-cols-3">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#24221F]/55 p-3 sm:p-6"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="create-order-modal-title"
+    >
+      <div className="max-h-[92dvh] w-full max-w-2xl overflow-y-auto rounded-[6px] border border-[#24221F]/30 bg-[#FFFFFF] p-5 shadow-[0_8px_24px_-6px_rgba(36,34,31,0.18)] sm:p-6 space-y-5">
+        <div className="flex items-start justify-between gap-3 border-b border-[#DDD1C2] pb-3.5">
           <div>
-            <label className="block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
-              Customer Name *
-            </label>
-            <input
-              type="text"
-              required
-              value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
-              placeholder="e.g. Meera Nair"
-              className="mt-1 w-full border border-[#D7C7B5] bg-[#F1EDE5]/40 px-3 py-2 text-xs text-[#24221F] outline-none focus:border-[#24221F]"
-            />
-          </div>
-          <div>
-            <label className="block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
-              Phone Number (10+ digits) *
-            </label>
-            <input
-              type="text"
-              required
-              value={customerPhone}
-              onChange={(e) => setCustomerPhone(e.target.value)}
-              placeholder="+91 98765 43210"
-              className="mt-1 w-full border border-[#D7C7B5] bg-[#F1EDE5]/40 px-3 py-2 text-xs text-[#24221F] outline-none focus:border-[#24221F]"
-            />
-          </div>
-          <div>
-            <label className="block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
-              Email (Optional)
-            </label>
-            <input
-              type="email"
-              value={customerEmail}
-              onChange={(e) => setCustomerEmail(e.target.value)}
-              placeholder="meera@example.com"
-              className="mt-1 w-full border border-[#D7C7B5] bg-[#F1EDE5]/40 px-3 py-2 text-xs text-[#24221F] outline-none focus:border-[#24221F]"
-            />
-          </div>
-        </div>
-
-        {/* Product Line Items */}
-        <div className="space-y-2.5 border border-[#D7C7B5] bg-[#F1EDE5]/35 p-4">
-          <div className="flex items-center justify-between">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-[#24221F]">
-              Products & Auto-Calculated Total
-            </span>
-            <button
-              type="button"
-              onClick={() =>
-                setItems((prev) => [
-                  ...prev,
-                  {
-                    product_name: (catalogProducts[1] || catalogProducts[0]).name,
-                    quantity: 1,
-                    unit_price: (catalogProducts[1] || catalogProducts[0]).price,
-                  },
-                ])
-              }
-              className="inline-flex items-center gap-1 border border-[#24221F] bg-[#FFFFFF] px-2.5 py-1 text-[11px] font-medium text-[#24221F] hover:bg-[#24221F] hover:text-[#F1EDE5]"
+            <p className="font-mono text-[10px] font-medium uppercase tracking-[0.16em] text-[#A34B3D]">
+              New Order Entry
+            </p>
+            <h2
+              id="create-order-modal-title"
+              className="mt-1 font-serif text-2xl font-semibold text-[#24221F]"
             >
-              <Plus className="h-3 w-3" />
-              Add Item
-            </button>
+              Create Customer Order
+            </h2>
           </div>
-
-          {items.map((item, idx) => (
-            <div key={idx} className="grid gap-2.5 sm:grid-cols-12 items-end">
-              <div className="sm:col-span-6">
-                <label className="block font-mono text-[10px] text-[#9A9A8A]">Product</label>
-                <select
-                  value={
-                    catalogProducts.some((p) => p.name === item.product_name)
-                      ? item.product_name
-                      : '__custom__'
-                  }
-                  onChange={(e) => {
-                    if (e.target.value === '__custom__') {
-                      updateItem(idx, { product_name: '' });
-                    } else {
-                      handleSelectPreset(idx, e.target.value);
-                    }
-                  }}
-                  className="mt-1 w-full border border-[#D7C7B5] bg-[#FFFFFF] px-2.5 py-2 text-xs text-[#24221F] outline-none focus:border-[#24221F]"
-                >
-                  {catalogProducts.map((p) => (
-                    <option key={p.name} value={p.name}>
-                      {p.name} (₹{p.price})
-                    </option>
-                  ))}
-                  <option value="__custom__">Custom Skincare Item...</option>
-                </select>
-                {!catalogProducts.some((p) => p.name === item.product_name) && (
-                  <input
-                    type="text"
-                    required
-                    placeholder="Enter custom product name"
-                    value={item.product_name}
-                    onChange={(e) => updateItem(idx, { product_name: e.target.value })}
-                    className="mt-1.5 w-full border border-[#D7C7B5] bg-[#FFFFFF] px-2.5 py-1.5 text-xs text-[#24221F]"
-                  />
-                )}
-              </div>
-
-              <div className="sm:col-span-2">
-                <label className="block font-mono text-[10px] text-[#9A9A8A]">Qty</label>
-                <input
-                  type="number"
-                  min={1}
-                  max={500}
-                  required
-                  value={item.quantity}
-                  onChange={(e) => updateItem(idx, { quantity: Number(e.target.value) })}
-                  className="mt-1 w-full border border-[#D7C7B5] bg-[#FFFFFF] px-2.5 py-2 font-mono text-xs text-[#24221F]"
-                />
-              </div>
-
-              <div className="sm:col-span-3">
-                <label className="block font-mono text-[10px] text-[#9A9A8A]">Unit Price (₹)</label>
-                <input
-                  type="number"
-                  min={0}
-                  step="1"
-                  required
-                  value={item.unit_price}
-                  onChange={(e) => updateItem(idx, { unit_price: Number(e.target.value) })}
-                  className="mt-1 w-full border border-[#D7C7B5] bg-[#FFFFFF] px-2.5 py-2 font-mono text-xs text-[#24221F]"
-                />
-              </div>
-
-              <div className="sm:col-span-1 flex justify-end">
-                {items.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
-                    className="border border-[#D7C7B5] bg-[#FFFFFF] p-2 text-[#A34B3D] hover:border-[#A34B3D]"
-                    aria-label="Remove item"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                )}
-              </div>
-            </div>
-          ))}
-
-          <div className="flex flex-wrap items-center justify-between border-t border-[#D7C7B5] pt-2.5 text-xs">
-            <span className="text-[#9A9A8A]">
-              Shipping Policy: {shippingFee === 0 ? 'Free Shipping (≥ ₹499)' : '₹50 Standard Shipping'}
-            </span>
-            <span className="font-mono font-semibold text-[#24221F]">
-              Order Total: ₹{subtotal.toLocaleString('en-IN')}
-            </span>
-          </div>
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-3">
-          <div>
-            <label className="block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
-              Payment Method
-            </label>
-            <select
-              value={paymentMethod}
-              onChange={(e) => setPaymentMethod(e.target.value as PaymentMethodType)}
-              className="mt-1 w-full border border-[#D7C7B5] bg-[#F1EDE5]/40 px-3 py-2 text-xs text-[#24221F]"
-            >
-              <option value="Prepaid">Prepaid</option>
-              <option value="COD">COD (≤ ₹2,500)</option>
-            </select>
-          </div>
-          <div>
-            <label className="block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
-              Payment Status
-            </label>
-            <select
-              value={paymentStatus}
-              onChange={(e) => setPaymentStatus(e.target.value as PaymentStatusType)}
-              className="mt-1 w-full border border-[#D7C7B5] bg-[#F1EDE5]/40 px-3 py-2 text-xs text-[#24221F]"
-            >
-              <option value="Pending">Pending</option>
-              <option value="Paid">Paid</option>
-              <option value="Failed">Failed</option>
-              <option value="Refunded">Refunded</option>
-            </select>
-          </div>
-          <div>
-            <label className="block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
-              Order Status
-            </label>
-            <select
-              value={orderStatus}
-              onChange={(e) => setOrderStatus(e.target.value as OrderStatusType)}
-              className="mt-1 w-full border border-[#D7C7B5] bg-[#F1EDE5]/40 px-3 py-2 text-xs text-[#24221F]"
-            >
-              <option value="Pending">Pending</option>
-              <option value="Confirmed">Confirmed</option>
-              <option value="Processing">Processing</option>
-              <option value="Shipped">Shipped</option>
-              <option value="Out for Delivery">Out for Delivery</option>
-              <option value="Delivered">Delivered</option>
-            </select>
-          </div>
-        </div>
-
-        <div>
-          <label className="block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
-            Shipping Address *
-          </label>
-          <input
-            type="text"
-            required
-            value={shippingAddress}
-            onChange={(e) => setShippingAddress(e.target.value)}
-            placeholder="Full delivery street address, city, state, PIN"
-            className="mt-1 w-full border border-[#D7C7B5] bg-[#F1EDE5]/40 px-3 py-2 text-xs text-[#24221F] outline-none focus:border-[#24221F]"
-          />
-        </div>
-
-        <div className="grid gap-4 sm:grid-cols-3">
-          <div>
-            <label className="block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
-              Courier (Optional)
-            </label>
-            <input
-              type="text"
-              value={courierName}
-              onChange={(e) => setCourierName(e.target.value)}
-              placeholder="e.g. BlueDart Air"
-              className="mt-1 w-full border border-[#D7C7B5] bg-[#F1EDE5]/40 px-3 py-2 text-xs text-[#24221F]"
-            />
-          </div>
-          <div>
-            <label className="block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
-              Tracking Number (Optional)
-            </label>
-            <input
-              type="text"
-              value={trackingNumber}
-              onChange={(e) => setTrackingNumber(e.target.value)}
-              placeholder="e.g. BD-5540129"
-              className="mt-1 w-full border border-[#D7C7B5] bg-[#F1EDE5]/40 px-3 py-2 text-xs text-[#24221F]"
-            />
-          </div>
-          <div>
-            <label className="block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
-              Notes (Optional)
-            </label>
-            <input
-              type="text"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-              placeholder="Delivery instructions or manager note"
-              className="mt-1 w-full border border-[#D7C7B5] bg-[#F1EDE5]/40 px-3 py-2 text-xs text-[#24221F]"
-            />
-          </div>
-        </div>
-
-        <div className="flex items-center justify-end gap-3 border-t border-[#D7C7B5] pt-4">
           <button
             type="button"
             onClick={onClose}
-            className="border border-[#D7C7B5] bg-[#FFFFFF] px-4 py-2 text-xs font-medium text-[#24221F] hover:border-[#24221F]"
+            className="flex h-9 w-9 items-center justify-center rounded-[4px] border border-[#DDD1C2] text-[#5E5C54] transition-colors hover:border-[#24221F] hover:text-[#24221F]"
+            aria-label="Close create order form"
           >
-            Cancel
-          </button>
-          <button
-            type="submit"
-            disabled={submitting || disabled || codDisallowed}
-            className="bg-[#A34B3D] px-5 py-2 text-xs font-medium text-[#FFFFFF] hover:bg-[#8c3d31] disabled:opacity-50"
-          >
-            {submitting ? 'Creating Order...' : 'Save Order to Database'}
+            <X className="h-4 w-4" />
           </button>
         </div>
-      </form>
+
+        {error && <AlertBanner tone="error">{error}</AlertBanner>}
+
+        <form onSubmit={handleSubmit} className="space-y-5">
+          <div className="grid gap-3.5 sm:grid-cols-3">
+            <div>
+              <label className={LABEL_CLASS}>Customer Name *</label>
+              <input
+                type="text"
+                required
+                value={customerName}
+                onChange={(e) => setCustomerName(e.target.value)}
+                placeholder="e.g. Meera Nair"
+                className={`${INPUT_CLASS} mt-1.5`}
+              />
+            </div>
+            <div>
+              <label className={LABEL_CLASS}>Phone (10+ digits) *</label>
+              <input
+                type="text"
+                required
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                placeholder="+91 98765 43210"
+                className={`${INPUT_CLASS} mt-1.5 font-mono`}
+              />
+            </div>
+            <div>
+              <label className={LABEL_CLASS}>Email (Optional)</label>
+              <input
+                type="email"
+                value={customerEmail}
+                onChange={(e) => setCustomerEmail(e.target.value)}
+                placeholder="meera@example.com"
+                className={`${INPUT_CLASS} mt-1.5`}
+              />
+            </div>
+          </div>
+
+          {/* Product Line Items */}
+          <div className="space-y-3 rounded-[6px] border border-[#DDD1C2] bg-[#F7F4EE] p-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-[#24221F]">
+                Products & Auto-Calculated Total
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() =>
+                  setItems((prev) => [
+                    ...prev,
+                    {
+                      product_name: (catalogProducts[1] || catalogProducts[0]).name,
+                      quantity: 1,
+                      unit_price: (catalogProducts[1] || catalogProducts[0]).price,
+                    },
+                  ])
+                }
+              >
+                <Plus className="h-3 w-3" />
+                Add Item
+              </Button>
+            </div>
+
+            {items.map((item, idx) => (
+              <div key={idx} className="grid gap-2.5 sm:grid-cols-12 sm:items-end">
+                <div className="sm:col-span-6">
+                  <label className={LABEL_CLASS}>Product</label>
+                  <select
+                    value={
+                      catalogProducts.some((p) => p.name === item.product_name)
+                        ? item.product_name
+                        : '__custom__'
+                    }
+                    onChange={(e) => {
+                      if (e.target.value === '__custom__') {
+                        updateItem(idx, { product_name: '' });
+                      } else {
+                        handleSelectPreset(idx, e.target.value);
+                      }
+                    }}
+                    className={`${SELECT_CLASS} mt-1`}
+                  >
+                    {catalogProducts.map((p) => (
+                      <option key={p.name} value={p.name}>
+                        {p.name} (₹{p.price})
+                      </option>
+                    ))}
+                    <option value="__custom__">Custom Skincare Item...</option>
+                  </select>
+                  {!catalogProducts.some((p) => p.name === item.product_name) && (
+                    <input
+                      type="text"
+                      required
+                      placeholder="Enter custom product name"
+                      value={item.product_name}
+                      onChange={(e) => updateItem(idx, { product_name: e.target.value })}
+                      className={`${INPUT_CLASS} mt-1.5`}
+                    />
+                  )}
+                </div>
+
+                <div className="grid grid-cols-12 gap-2 sm:col-span-6 sm:items-end">
+                  <div className="col-span-4">
+                    <label className={LABEL_CLASS}>Qty</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      required
+                      value={item.quantity}
+                      onChange={(e) => updateItem(idx, { quantity: Number(e.target.value) })}
+                      className={`${INPUT_CLASS} mt-1 font-mono`}
+                    />
+                  </div>
+
+                  <div className={items.length > 1 ? 'col-span-6' : 'col-span-8'}>
+                    <label className={LABEL_CLASS}>Unit Price (₹)</label>
+                    <input
+                      type="number"
+                      min={0}
+                      step="1"
+                      required
+                      value={item.unit_price}
+                      onChange={(e) => updateItem(idx, { unit_price: Number(e.target.value) })}
+                      className={`${INPUT_CLASS} mt-1 font-mono`}
+                    />
+                  </div>
+
+                  {items.length > 1 && (
+                    <div className="col-span-2 flex justify-end">
+                      <button
+                        type="button"
+                        onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}
+                        className="flex h-[38px] w-[38px] items-center justify-center rounded-[4px] border border-[#DDD1C2] bg-[#FFFFFF] text-[#A34B3D] transition-colors hover:border-[#A34B3D]"
+                        aria-label="Remove item"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ))}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-[#DDD1C2] pt-2.5 text-xs">
+              <span className="text-[#5E5C54]">
+                Shipping Policy:{' '}
+                {shippingFee === 0 ? 'Free Shipping (≥ ₹499)' : '₹50 Standard Shipping'}
+              </span>
+              <span className="font-mono font-semibold text-[#24221F] tabular-nums">
+                Order Total: ₹{subtotal.toLocaleString('en-IN')}
+              </span>
+            </div>
+          </div>
+
+          <div className="grid gap-3.5 sm:grid-cols-3">
+            <div>
+              <label className={LABEL_CLASS}>Payment Method</label>
+              <select
+                value={paymentMethod}
+                onChange={(e) => setPaymentMethod(e.target.value as PaymentMethodType)}
+                className={`${SELECT_CLASS} mt-1.5`}
+              >
+                <option value="Prepaid">Prepaid</option>
+                <option value="COD">COD (≤ ₹2,500)</option>
+              </select>
+            </div>
+            <div>
+              <label className={LABEL_CLASS}>Payment Status</label>
+              <select
+                value={paymentStatus}
+                onChange={(e) => setPaymentStatus(e.target.value as PaymentStatusType)}
+                className={`${SELECT_CLASS} mt-1.5`}
+              >
+                <option value="Pending">Pending</option>
+                <option value="Paid">Paid</option>
+                <option value="Failed">Failed</option>
+                <option value="Refunded">Refunded</option>
+              </select>
+            </div>
+            <div>
+              <label className={LABEL_CLASS}>Order Status</label>
+              <select
+                value={orderStatus}
+                onChange={(e) => setOrderStatus(e.target.value as OrderStatusType)}
+                className={`${SELECT_CLASS} mt-1.5`}
+              >
+                <option value="Pending">Pending</option>
+                <option value="Confirmed">Confirmed</option>
+                <option value="Processing">Processing</option>
+                <option value="Shipped">Shipped</option>
+                <option value="Out for Delivery">Out for Delivery</option>
+                <option value="Delivered">Delivered</option>
+              </select>
+            </div>
+          </div>
+
+          <div>
+            <label className={LABEL_CLASS}>Shipping Address *</label>
+            <input
+              type="text"
+              required
+              value={shippingAddress}
+              onChange={(e) => setShippingAddress(e.target.value)}
+              placeholder="Full delivery street address, city, state, PIN"
+              className={`${INPUT_CLASS} mt-1.5`}
+            />
+          </div>
+
+          <div className="grid gap-3.5 sm:grid-cols-3">
+            <div>
+              <label className={LABEL_CLASS}>Courier (Optional)</label>
+              <input
+                type="text"
+                value={courierName}
+                onChange={(e) => setCourierName(e.target.value)}
+                placeholder="e.g. BlueDart Air"
+                className={`${INPUT_CLASS} mt-1.5`}
+              />
+            </div>
+            <div>
+              <label className={LABEL_CLASS}>Tracking # (Optional)</label>
+              <input
+                type="text"
+                value={trackingNumber}
+                onChange={(e) => setTrackingNumber(e.target.value)}
+                placeholder="e.g. BD-5540129"
+                className={`${INPUT_CLASS} mt-1.5 font-mono`}
+              />
+            </div>
+            <div>
+              <label className={LABEL_CLASS}>Notes (Optional)</label>
+              <input
+                type="text"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+                placeholder="Delivery instructions"
+                className={`${INPUT_CLASS} mt-1.5`}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col-reverse gap-2.5 border-t border-[#DDD1C2] pt-4 sm:flex-row sm:justify-end">
+            <Button variant="secondary" size="md" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button
+              type="submit"
+              variant="accent"
+              size="md"
+              disabled={submitting || disabled || codDisallowed}
+            >
+              {submitting ? 'Creating Order...' : 'Save Order to Database'}
+            </Button>
+          </div>
+        </form>
+      </div>
     </div>
   );
 }

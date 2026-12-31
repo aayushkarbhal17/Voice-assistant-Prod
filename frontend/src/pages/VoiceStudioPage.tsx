@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Play, RotateCcw, Save, Volume2 } from 'lucide-react';
 import { api } from '../api/client';
+import { useToast } from '../components/ToastProvider';
+import { AlertBanner, Button, PageHeader, Panel } from '../components/ui';
 import type {
   LanguageModeOption,
   ReplyLengthOption,
@@ -29,17 +31,19 @@ const REPLY_LENGTHS: { id: ReplyLengthOption; label: string; desc: string }[] = 
 ];
 
 export function VoiceStudioPage() {
+  const { showToast } = useToast();
   const [settings, setSettings] = useState<VoiceSettings | null>(null);
   const [catalog, setCatalog] = useState<VoiceCatalogItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [previewingVoice, setPreviewingVoice] = useState<VoiceOption | null>(null);
-  const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
-  useEffect(() => {
+  const loadStudio = () => {
+    setLoading(true);
+    setError(null);
     Promise.all([api.getVoiceSettings(), api.getVoiceCatalog()])
       .then(([cfg, voices]) => {
         setSettings(cfg);
@@ -49,7 +53,10 @@ export function VoiceStudioPage() {
         setError(err instanceof Error ? err.message : 'Failed to load Voice Studio.'),
       )
       .finally(() => setLoading(false));
+  };
 
+  useEffect(() => {
+    loadStudio();
     return () => {
       audioRef.current?.pause();
     };
@@ -59,7 +66,6 @@ export function VoiceStudioPage() {
     e.preventDefault();
     if (!settings) return;
     setSaving(true);
-    setBanner(null);
     setError(null);
     try {
       const updated = await api.updateVoiceSettings({
@@ -76,11 +82,13 @@ export function VoiceStudioPage() {
         handoff_enabled: settings.handoff_enabled,
       });
       setSettings(updated);
-      setBanner(
-        'Voice Studio saved to SQLite. Speed, Tone, Language, Reply Length, and Custom Instructions pushed immediately to any active call; Voice profile applies from next call.',
+      showToast(
+        'Voice Studio saved. Immediate controls pushed to active calls; voice identity applies on next call.',
       );
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to save Voice Studio settings.');
+      const msg = err instanceof Error ? err.message : 'Failed to save Voice Studio settings.';
+      setError(msg);
+      showToast(msg, 'error');
     } finally {
       setSaving(false);
     }
@@ -88,14 +96,15 @@ export function VoiceStudioPage() {
 
   const handleReset = async () => {
     setResetting(true);
-    setBanner(null);
     setError(null);
     try {
       const reset = await api.resetVoiceSettings();
       setSettings(reset);
-      setBanner('Voice Studio reset to default Aura Skincare configuration.');
+      showToast('Voice Studio reset to default Aura Skincare configuration.');
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Failed to reset settings.');
+      const msg = err instanceof Error ? err.message : 'Failed to reset settings.';
+      setError(msg);
+      showToast(msg, 'error');
     } finally {
       setResetting(false);
     }
@@ -120,73 +129,87 @@ export function VoiceStudioPage() {
       audio.onended = () => URL.revokeObjectURL(url);
       await audio.play();
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Voice preview failed.');
+      const msg = err instanceof Error ? err.message : 'Voice preview failed.';
+      setError(msg);
+      showToast(msg, 'error');
     } finally {
       setPreviewingVoice(null);
     }
   };
 
-  if (loading || !settings) {
-    return <p className="text-sm text-[#9A9A8A]">Loading Voice Studio...</p>;
+  if (loading) {
+    return (
+      <div className="space-y-6">
+        <div className="h-20 animate-pulse rounded-[6px] border border-[#DDD1C2] bg-[#FFFFFF]" />
+        <div className="grid gap-6 lg:grid-cols-12">
+          <div className="lg:col-span-7 h-96 animate-pulse rounded-[6px] border border-[#DDD1C2] bg-[#FFFFFF]" />
+          <div className="lg:col-span-5 h-96 animate-pulse rounded-[6px] border border-[#DDD1C2] bg-[#FFFFFF]" />
+        </div>
+      </div>
+    );
+  }
+
+  if (!settings) {
+    return (
+      <div className="space-y-6">
+        <PageHeader
+          eyebrow="Manager Voice Controls"
+          title="Voice Studio"
+          description="Configure Aria's live playback speed, conversational tone, Gemini voice profile, language behaviour, and policy-bounded instructions."
+          actions={
+            <Button variant="secondary" size="md" onClick={loadStudio}>
+              Retry
+            </Button>
+          }
+        />
+        <AlertBanner tone="error">
+          {error || 'Unable to load Voice Studio configuration.'}
+        </AlertBanner>
+      </div>
+    );
   }
 
   return (
-    <form onSubmit={handleSave} className="space-y-8">
-      <div className="flex flex-col gap-4 border-b border-[#D7C7B5] pb-6 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#A34B3D]">
-            Manager Voice Controls
-          </p>
-          <h1 className="mt-1 font-serif text-3xl font-semibold text-[#24221F]">Voice Studio</h1>
-          <p className="mt-1 text-sm text-[#9A9A8A]">
-            Configure Aria&apos;s live speed, tone, Gemini voice profile, language behaviour, and
-            policy-bounded instructions.
-          </p>
-        </div>
+    <form onSubmit={handleSave} className="space-y-6">
+      <PageHeader
+        eyebrow="Manager Voice Controls"
+        title="Voice Studio"
+        description="Configure Aria's live playback speed, conversational tone, Gemini voice profile, language behaviour, and policy-bounded instructions."
+        actions={
+          <>
+            <Button
+              variant="secondary"
+              size="md"
+              onClick={handleReset}
+              disabled={resetting}
+            >
+              <RotateCcw className={`h-3.5 w-3.5 ${resetting ? 'animate-spin' : ''}`} />
+              Reset to Defaults
+            </Button>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={handleReset}
-            disabled={resetting}
-            className="inline-flex items-center gap-2 border border-[#D7C7B5] bg-[#FFFFFF] px-3.5 py-2 text-xs font-medium text-[#24221F] hover:border-[#24221F] disabled:opacity-50"
-          >
-            <RotateCcw className={`h-3.5 w-3.5 ${resetting ? 'animate-spin' : ''}`} />
-            Reset to Defaults
-          </button>
-
-          <button
-            type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-2 bg-[#A34B3D] px-4 py-2 text-xs font-medium text-[#FFFFFF] hover:bg-[#8c3d31] disabled:opacity-50"
-          >
-            <Save className="h-3.5 w-3.5" />
-            {saving ? 'Saving...' : 'Save & Apply'}
-          </button>
-        </div>
-      </div>
-
-      {banner && (
-        <div className="border border-[#24221F] bg-[#FFFFFF] px-4 py-3 text-xs text-[#24221F]">
-          {banner}
-        </div>
-      )}
+            <Button type="submit" variant="accent" size="md" disabled={saving}>
+              <Save className="h-3.5 w-3.5" />
+              {saving ? 'Saving...' : 'Save & Apply'}
+            </Button>
+          </>
+        }
+      />
 
       {error && (
-        <div className="border border-[#A34B3D] bg-[#A34B3D]/10 px-4 py-3 text-xs text-[#A34B3D]">
+        <AlertBanner tone="error" onDismiss={() => setError(null)}>
           {error}
-        </div>
+        </AlertBanner>
       )}
 
-      <div className="grid gap-6 lg:grid-cols-12">
+      <div className="grid gap-6 lg:grid-cols-12 lg:items-start">
         {/* Immediate Live Controls */}
-        <section className="lg:col-span-7 space-y-6 border border-[#D7C7B5] bg-[#FFFFFF] p-6">
-          <div className="flex items-center justify-between border-b border-[#D7C7B5] pb-4">
+        <Panel className="lg:col-span-7 space-y-6 p-5 sm:p-6">
+          <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[#DDD1C2] pb-4">
             <div>
               <h2 className="font-serif text-xl font-semibold text-[#24221F]">
                 Live Conversational Controls
               </h2>
-              <p className="text-xs text-[#9A9A8A]">
+              <p className="mt-0.5 text-xs text-[#5E5C54]">
                 All settings in this panel apply immediately, including during an active call.
               </p>
             </div>
@@ -195,13 +218,14 @@ export function VoiceStudioPage() {
 
           {/* 1. Speed Slider (0.7x - 1.3x) */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-[#24221F]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="rate-slider" className="text-xs font-medium text-[#24221F]">
                 Playback Speed ({settings.speaking_rate.toFixed(2)}x)
               </label>
               <ApplyTag timing="immediate" />
             </div>
             <input
+              id="rate-slider"
               type="range"
               min={0.7}
               max={1.3}
@@ -210,9 +234,9 @@ export function VoiceStudioPage() {
               onChange={(e) =>
                 setSettings({ ...settings, speaking_rate: Number(e.target.value) })
               }
-              className="w-full accent-[#A34B3D]"
+              className="h-2 w-full cursor-pointer accent-[#A34B3D]"
             />
-            <div className="flex justify-between font-mono text-[10px] text-[#9A9A8A]">
+            <div className="flex justify-between font-mono text-[10px] text-[#5E5C54] tabular-nums">
               <span>0.7x (Slower)</span>
               <span>1.0x (Natural)</span>
               <span>1.3x (Brisk)</span>
@@ -220,9 +244,9 @@ export function VoiceStudioPage() {
           </div>
 
           {/* 2. Tone */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-[#24221F]">Conversational Tone</label>
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#24221F]">Conversational Tone</span>
               <ApplyTag timing="immediate" />
             </div>
             <div className="grid gap-3 sm:grid-cols-3">
@@ -233,14 +257,14 @@ export function VoiceStudioPage() {
                     key={opt.id}
                     type="button"
                     onClick={() => setSettings({ ...settings, tone: opt.id })}
-                    className={`border p-3 text-left transition-colors ${
+                    className={`rounded-[6px] border p-3.5 text-left transition-colors duration-150 ${
                       active
-                        ? 'border-[#A34B3D] bg-[#F1EDE5]'
-                        : 'border-[#D7C7B5] bg-[#FFFFFF] hover:border-[#24221F]'
+                        ? 'border-[#A34B3D] bg-[#F7F4EE]'
+                        : 'border-[#DDD1C2] bg-[#FFFFFF] hover:border-[#24221F]'
                     }`}
                   >
                     <p className="text-xs font-semibold text-[#24221F]">{opt.label}</p>
-                    <p className="mt-1 text-[11px] text-[#9A9A8A]">{opt.desc}</p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-[#5E5C54]">{opt.desc}</p>
                   </button>
                 );
               })}
@@ -248,12 +272,12 @@ export function VoiceStudioPage() {
           </div>
 
           {/* 5. Language */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-[#24221F]">Language Mode</label>
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#24221F]">Language Mode</span>
               <ApplyTag timing="immediate" />
             </div>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
               {LANGUAGE_MODES.map((lang) => {
                 const active = settings.language_mode === lang.id;
                 return (
@@ -261,10 +285,10 @@ export function VoiceStudioPage() {
                     key={lang.id}
                     type="button"
                     onClick={() => setSettings({ ...settings, language_mode: lang.id })}
-                    className={`border px-3 py-2 text-xs font-medium transition-colors ${
+                    className={`min-h-[38px] rounded-[4px] border px-3 py-2 text-xs font-medium transition-colors duration-150 ${
                       active
                         ? 'border-[#24221F] bg-[#24221F] text-[#F1EDE5]'
-                        : 'border-[#D7C7B5] bg-[#FFFFFF] text-[#24221F] hover:border-[#24221F]'
+                        : 'border-[#DDD1C2] bg-[#FFFFFF] text-[#24221F] hover:border-[#24221F]'
                     }`}
                   >
                     {lang.label}
@@ -275,9 +299,9 @@ export function VoiceStudioPage() {
           </div>
 
           {/* 6. Reply Length */}
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-[#24221F]">Reply Length</label>
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-[#24221F]">Reply Length</span>
               <ApplyTag timing="immediate" />
             </div>
             <div className="grid gap-3 sm:grid-cols-2">
@@ -288,14 +312,14 @@ export function VoiceStudioPage() {
                     key={rl.id}
                     type="button"
                     onClick={() => setSettings({ ...settings, reply_length: rl.id })}
-                    className={`border p-3 text-left transition-colors ${
+                    className={`rounded-[6px] border p-3.5 text-left transition-colors duration-150 ${
                       active
-                        ? 'border-[#A34B3D] bg-[#F1EDE5]'
-                        : 'border-[#D7C7B5] bg-[#FFFFFF] hover:border-[#24221F]'
+                        ? 'border-[#A34B3D] bg-[#F7F4EE]'
+                        : 'border-[#DDD1C2] bg-[#FFFFFF] hover:border-[#24221F]'
                     }`}
                   >
                     <p className="text-xs font-semibold text-[#24221F]">{rl.label}</p>
-                    <p className="mt-1 text-[11px] text-[#9A9A8A]">{rl.desc}</p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-[#5E5C54]">{rl.desc}</p>
                   </button>
                 );
               })}
@@ -304,33 +328,34 @@ export function VoiceStudioPage() {
 
           {/* 7. Custom Instructions */}
           <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-[#24221F]">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <label htmlFor="custom-instructions" className="text-xs font-medium text-[#24221F]">
                 Custom Manager Instructions
               </label>
               <ApplyTag timing="immediate" />
             </div>
             <textarea
+              id="custom-instructions"
               rows={4}
               value={settings.custom_instructions}
               onChange={(e) => setSettings({ ...settings, custom_instructions: e.target.value })}
               placeholder="Optional guidance (e.g., approved promotional offer). Cannot override verification, cancellation, return, or medical policies."
-              className="w-full border border-[#D7C7B5] bg-[#F1EDE5]/50 p-3 text-xs text-[#24221F] placeholder:text-[#9A9A8A] outline-none focus:border-[#24221F]"
+              className="w-full rounded-[4px] border border-[#DDD1C2] bg-[#F7F4EE] p-3 text-sm sm:text-xs text-[#24221F] placeholder:text-[#76736A] focus:border-[#24221F] focus:outline-none"
             />
-            <p className="font-mono text-[10px] text-[#9A9A8A]">
+            <p className="font-mono text-[10px] leading-relaxed text-[#5E5C54]">
               Enforced priority: Brand Policies & Security Rules &gt; Voice Style &gt; Custom
               Instructions.
             </p>
           </div>
-        </section>
+        </Panel>
 
         {/* Right Panel: Gemini Voices + Preview + Availability */}
-        <section className="lg:col-span-5 space-y-6">
-          <div className="border border-[#D7C7B5] bg-[#FFFFFF] p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-[#D7C7B5] pb-3">
+        <div className="lg:col-span-5 space-y-6">
+          <Panel className="space-y-4 p-5 sm:p-6">
+            <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#DDD1C2] pb-3.5">
               <div>
                 <h2 className="font-serif text-xl font-semibold text-[#24221F]">Gemini Voice</h2>
-                <p className="text-xs text-[#9A9A8A]">
+                <p className="mt-0.5 text-xs text-[#5E5C54]">
                   Live API locks voice identity at session start.
                 </p>
               </div>
@@ -344,54 +369,57 @@ export function VoiceStudioPage() {
                 return (
                   <div
                     key={voice.id}
-                    className={`border p-3.5 transition-colors ${
+                    className={`rounded-[6px] border p-3.5 transition-colors duration-150 ${
                       selected
-                        ? 'border-[#A34B3D] bg-[#F1EDE5]'
-                        : 'border-[#D7C7B5] bg-[#FFFFFF]'
+                        ? 'border-[#A34B3D] bg-[#F7F4EE]'
+                        : 'border-[#DDD1C2] bg-[#FFFFFF]'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start justify-between gap-3">
                       <button
                         type="button"
                         onClick={() => setSettings({ ...settings, voice_name: voice.id })}
-                        className="text-left flex-1"
+                        className="min-w-0 flex-1 text-left"
                       >
                         <p className="text-xs font-semibold text-[#24221F]">{voice.label}</p>
-                        <p className="mt-1 text-[11px] text-[#9A9A8A]">{voice.description}</p>
+                        <p className="mt-1 text-[11px] leading-relaxed text-[#5E5C54]">
+                          {voice.description}
+                        </p>
                       </button>
 
-                      <button
-                        type="button"
+                      <Button
+                        variant="secondary"
+                        size="sm"
                         disabled={previewing}
                         onClick={() => void handlePreviewVoice(voice.id)}
-                        className="inline-flex items-center gap-1 border border-[#24221F] bg-[#FFFFFF] px-2.5 py-1.5 font-mono text-[10px] uppercase tracking-wider text-[#24221F] hover:bg-[#24221F] hover:text-[#F1EDE5] disabled:opacity-50"
+                        className="shrink-0 font-mono text-[10px] uppercase tracking-wider"
                       >
                         {previewing ? (
                           <Volume2 className="h-3 w-3 animate-pulse" />
                         ) : (
                           <Play className="h-3 w-3" />
                         )}
-                        {previewing ? 'Loading' : 'Preview'}
-                      </button>
+                        {previewing ? 'Playing' : 'Preview'}
+                      </Button>
                     </div>
                   </div>
                 );
               })}
             </div>
-          </div>
+          </Panel>
 
-          <div className="border border-[#D7C7B5] bg-[#FFFFFF] p-6 space-y-4">
-            <div className="flex items-center justify-between">
+          <Panel className="space-y-4 p-5 sm:p-6">
+            <div className="flex items-center justify-between gap-3">
               <div>
                 <p className="text-xs font-semibold text-[#24221F]">Customer Call Desk Status</p>
-                <p className="text-[11px] text-[#9A9A8A]">
+                <p className="mt-0.5 text-[11px] text-[#5E5C54]">
                   Pause or resume incoming customer voice calls.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setSettings({ ...settings, is_active: !settings.is_active })}
-                className={`border px-3 py-1.5 font-mono text-[11px] uppercase ${
+                className={`min-h-[34px] shrink-0 rounded-[4px] border px-3 py-1.5 font-mono text-[11px] uppercase transition-colors ${
                   settings.is_active
                     ? 'border-[#24221F] bg-[#24221F] text-[#F1EDE5]'
                     : 'border-[#A34B3D] bg-[#A34B3D]/10 text-[#A34B3D]'
@@ -402,18 +430,19 @@ export function VoiceStudioPage() {
             </div>
 
             <div>
-              <label className="mb-1.5 block text-xs font-medium text-[#24221F]">
+              <label htmlFor="opening-greeting" className="mb-1.5 block text-xs font-medium text-[#24221F]">
                 Opening Greeting
               </label>
               <textarea
+                id="opening-greeting"
                 rows={2}
                 value={settings.greeting_message}
                 onChange={(e) => setSettings({ ...settings, greeting_message: e.target.value })}
-                className="w-full border border-[#D7C7B5] bg-[#F1EDE5]/50 p-2.5 text-xs text-[#24221F] outline-none focus:border-[#24221F]"
+                className="w-full rounded-[4px] border border-[#DDD1C2] bg-[#F7F4EE] p-2.5 text-sm sm:text-xs text-[#24221F] focus:border-[#24221F] focus:outline-none"
               />
             </div>
-          </div>
-        </section>
+          </Panel>
+        </div>
       </div>
     </form>
   );
@@ -421,11 +450,11 @@ export function VoiceStudioPage() {
 
 function ApplyTag({ timing }: { timing: 'immediate' | 'next_call' }) {
   return timing === 'immediate' ? (
-    <span className="border border-[#24221F] bg-[#24221F] px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[#F1EDE5]">
+    <span className="inline-flex shrink-0 items-center rounded-[4px] border border-[#24221F] bg-[#24221F] px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[#F1EDE5]">
       Applies immediately
     </span>
   ) : (
-    <span className="border border-[#A34B3D] bg-[#A34B3D]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[#A34B3D]">
+    <span className="inline-flex shrink-0 items-center rounded-[4px] border border-[#A34B3D]/50 bg-[#A34B3D]/10 px-2 py-0.5 font-mono text-[10px] uppercase tracking-wider text-[#8C3D31]">
       Applies from next call
     </span>
   );

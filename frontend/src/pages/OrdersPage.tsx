@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -16,6 +16,15 @@ import { MetricCard } from '../components/MetricCard';
 import { OrderCreateModal } from '../components/OrderCreateModal';
 import { OrderManagerDetail } from '../components/OrderManagerDetail';
 import { StatusBadge } from '../components/StatusBadge';
+import { useToast } from '../components/ToastProvider';
+import {
+  AlertBanner,
+  Button,
+  EmptyState,
+  INPUT_CLASS,
+  Panel,
+  SELECT_CLASS,
+} from '../components/ui';
 import { useManagerAuth } from '../context/ManagerAuthContext';
 import { supabase } from '../lib/supabaseClient';
 import type { Order, OrderDetailResponse, OrderStats } from '../types/api';
@@ -61,6 +70,7 @@ function computeStatsFromList(orders: Order[]): OrderStats {
 
 export function OrdersPage() {
   const { authenticated, accessToken, supabaseConfigured } = useManagerAuth();
+  const { showToast } = useToast();
   const [searchParams, setSearchParams] = useSearchParams();
   const [orders, setOrders] = useState<Order[]>([]);
   const [stats, setStats] = useState<OrderStats | null>(null);
@@ -73,16 +83,14 @@ export function OrdersPage() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [realtimeActive, setRealtimeActive] = useState(false);
   const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
-  const [banner, setBanner] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const detailRef = useRef<HTMLDivElement | null>(null);
   const selectedId = searchParams.get('selected');
 
   const fetchOrdersAndStats = useCallback(
     async (silent = false) => {
-      if (!silent) {
-        setLoading(true);
-      }
+      if (!silent) setLoading(true);
       setError(null);
       try {
         if (authenticated) {
@@ -109,9 +117,7 @@ export function OrdersPage() {
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : 'Failed to load orders.');
       } finally {
-        if (!silent) {
-          setLoading(false);
-        }
+        if (!silent) setLoading(false);
       }
     },
     [authenticated, statusFilter, paymentFilter, search],
@@ -123,9 +129,7 @@ export function OrdersPage() {
         setSelectedDetail(null);
         return;
       }
-      if (!silent) {
-        setDetailLoading(true);
-      }
+      if (!silent) setDetailLoading(true);
       try {
         const detail = authenticated
           ? await api.getManagerOrderDetail(orderRef)
@@ -136,9 +140,7 @@ export function OrdersPage() {
           setError(err instanceof Error ? err.message : 'Failed to load order details.');
         }
       } finally {
-        if (!silent) {
-          setDetailLoading(false);
-        }
+        if (!silent) setDetailLoading(false);
       }
     },
     [authenticated],
@@ -152,7 +154,6 @@ export function OrdersPage() {
     void fetchSelectedDetail(selectedId, false);
   }, [selectedId, fetchSelectedDetail]);
 
-  // Refetch on tab focus / visibility return so voice-created or cancelled orders show immediately
   useEffect(() => {
     const syncNow = () => {
       if (document.visibilityState === 'visible') {
@@ -170,7 +171,6 @@ export function OrdersPage() {
     };
   }, [selectedId, fetchOrdersAndStats, fetchSelectedDetail]);
 
-  // Live Supabase Realtime synchronization across orders + audit_logs
   useEffect(() => {
     const sb = supabase;
     if (!sb || !authenticated || !accessToken) {
@@ -199,7 +199,6 @@ export function OrdersPage() {
     };
   }, [authenticated, accessToken, selectedId, fetchOrdersAndStats, fetchSelectedDetail]);
 
-  // Reliable polling fallback when Realtime WS is unavailable, plus periodic consistency sync
   useEffect(() => {
     const intervalMs = realtimeActive ? 15000 : 5000;
     const timer = window.setInterval(() => {
@@ -212,75 +211,89 @@ export function OrdersPage() {
     return () => window.clearInterval(timer);
   }, [realtimeActive, selectedId, fetchOrdersAndStats, fetchSelectedDetail]);
 
+  const handleSelectOrder = (orderId: string) => {
+    setSearchParams({ selected: orderId });
+    if (window.innerWidth < 1024) {
+      window.setTimeout(() => {
+        detailRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      }, 60);
+    }
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col gap-4 border-b border-[#D7C7B5] pb-5 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <p className="font-mono text-[11px] uppercase tracking-[0.18em] text-[#A34B3D]">
+      <header className="flex flex-col gap-4 border-b border-[#DDD1C2] pb-5 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <p className="font-mono text-[11px] font-medium uppercase tracking-[0.16em] text-[#A34B3D]">
             Aura Skincare Fulfilment
           </p>
-          <h1 className="mt-1 font-serif text-3xl font-semibold text-[#24221F]">
+          <h1 className="mt-1 font-serif text-2xl font-semibold tracking-tight text-[#24221F] sm:text-3xl">
             Manager Order Console
           </h1>
-          <p className="mt-1 text-sm text-[#9A9A8A]">
+          <p className="mt-1.5 text-sm text-[#5E5C54]">
             Create, verify, track, edit, and audit orders synchronized with Aria&apos;s live voice
             tools.
             {lastSyncedAt && (
-              <span className="ml-2 font-mono text-[10px] text-[#9A9A8A]">
-                • Synced {lastSyncedAt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+              <span className="ml-2 font-mono text-[11px] tabular-nums text-[#76736A]">
+                • Synced{' '}
+                {lastSyncedAt.toLocaleTimeString([], {
+                  hour: '2-digit',
+                  minute: '2-digit',
+                  second: '2-digit',
+                })}
               </span>
             )}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5 sm:shrink-0">
           {realtimeActive ? (
-            <span className="inline-flex items-center gap-1.5 border border-[#24221F]/30 bg-[#FFFFFF] px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-[#24221F]">
+            <span className="inline-flex items-center gap-1.5 px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-[#24221F]">
               <Radio className="h-3 w-3 text-[#A34B3D]" />
-              Realtime Sync
+              Realtime
             </span>
           ) : (
-            <span className="inline-flex items-center gap-1.5 border border-[#D7C7B5] bg-[#FFFFFF] px-3 py-2 font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
-              Auto-Sync (5s)
+            <span className="inline-flex items-center gap-1.5 px-2 py-1 font-mono text-[10px] uppercase tracking-wider text-[#76736A]">
+              Auto-Sync 5s
             </span>
           )}
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            size="md"
             onClick={() => {
               void fetchOrdersAndStats(false);
               if (selectedId) void fetchSelectedDetail(selectedId, true);
             }}
-            className="inline-flex items-center gap-1.5 border border-[#D7C7B5] bg-[#FFFFFF] px-3.5 py-2 text-xs font-medium text-[#24221F] hover:border-[#24221F]"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             Refresh
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="primary"
+            size="md"
             disabled={!authenticated}
-            onClick={() => setShowCreateForm((prev) => !prev)}
-            className="inline-flex items-center gap-1.5 bg-[#24221F] px-4 py-2 text-xs font-medium text-[#F1EDE5] hover:bg-[#A34B3D] disabled:opacity-45"
+            onClick={() => setShowCreateForm(true)}
           >
             <Plus className="h-3.5 w-3.5" />
             Create Order
-          </button>
+          </Button>
         </div>
-      </div>
+      </header>
 
       {!supabaseConfigured && (
-        <div className="border border-[#D7C7B5] bg-[#FFFFFF] px-4 py-3 text-xs text-[#24221F]">
+        <AlertBanner tone="warning">
           <span className="font-mono font-semibold uppercase text-[#A34B3D]">
             Supabase Env Pending:{' '}
           </span>
           Set <code>VITE_SUPABASE_URL</code>, <code>VITE_SUPABASE_ANON_KEY</code>,{' '}
           <code>SUPABASE_URL</code>, and <code>SUPABASE_SERVICE_ROLE_KEY</code> in <code>.env</code>{' '}
           to enable Supabase PostgreSQL persistence, Manager Auth, and Realtime sync.
-        </div>
+        </AlertBanner>
       )}
 
       {/* A. Order Overview KPIs */}
-      <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-6">
         <MetricCard
           label="Total Orders"
           value={stats?.total_orders ?? 0}
@@ -326,157 +339,214 @@ export function OrdersPage() {
         />
       </div>
 
-      {banner && (
-        <div className="border border-[#24221F] bg-[#FFFFFF] px-4 py-3 text-xs text-[#24221F]">
-          {banner}
-        </div>
-      )}
-
       {error && (
-        <div className="border border-[#A34B3D] bg-[#A34B3D]/10 px-4 py-3 text-xs text-[#A34B3D]">
+        <AlertBanner tone="error" onDismiss={() => setError(null)}>
           {error}
-        </div>
+        </AlertBanner>
       )}
 
-      {/* B. Create Order Form */}
+      {/* B. Create Order Modal */}
       {showCreateForm && (
         <OrderCreateModal
           disabled={!authenticated}
           onClose={() => setShowCreateForm(false)}
           onCreated={(created) => {
             setShowCreateForm(false);
-            setBanner(`Order ${created.order.order_id} created and saved.`);
+            showToast(`Order ${created.order.order_id} created and saved.`);
             setSearchParams({ selected: created.order.order_id });
             setSelectedDetail(created);
-            void fetchOrdersAndStats();
+            void fetchOrdersAndStats(true);
           }}
         />
       )}
 
       {/* C. Search & Dual Filters */}
-      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-        <div className="flex flex-wrap gap-1.5">
-          {ORDER_STATUS_FILTERS.map((st) => (
-            <button
-              key={st}
-              type="button"
-              onClick={() => setStatusFilter(st)}
-              className={`border px-3 py-1.5 text-xs font-medium transition-colors ${
-                statusFilter === st
-                  ? 'border-[#24221F] bg-[#24221F] text-[#F1EDE5]'
-                  : 'border-[#D7C7B5] bg-[#FFFFFF] text-[#24221F] hover:border-[#24221F]'
-              }`}
+      <Panel className="p-4">
+        <div className="flex flex-col gap-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="relative flex-1 min-w-[200px] max-w-md">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#76736A]" />
+              <input
+                type="text"
+                placeholder="Search order #, customer name, or phone..."
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                className={`${INPUT_CLASS} pl-8`}
+              />
+            </div>
+
+            <select
+              aria-label="Filter by payment status"
+              value={paymentFilter}
+              onChange={(e) => setPaymentFilter(e.target.value)}
+              className={`${SELECT_CLASS} sm:w-48`}
             >
-              {st}
-            </button>
-          ))}
-        </div>
+              {PAYMENT_STATUS_FILTERS.map((pf) => (
+                <option key={pf} value={pf}>
+                  Payment: {pf}
+                </option>
+              ))}
+            </select>
+          </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <select
-            aria-label="Filter by payment status"
-            value={paymentFilter}
-            onChange={(e) => setPaymentFilter(e.target.value)}
-            className="border border-[#D7C7B5] bg-[#FFFFFF] px-3 py-2 text-xs text-[#24221F] outline-none focus:border-[#24221F]"
-          >
-            {PAYMENT_STATUS_FILTERS.map((pf) => (
-              <option key={pf} value={pf}>
-                Payment: {pf}
-              </option>
+          <div className="flex flex-wrap gap-1.5 border-t border-[#DDD1C2]/70 pt-3">
+            {ORDER_STATUS_FILTERS.map((st) => (
+              <button
+                key={st}
+                type="button"
+                onClick={() => setStatusFilter(st)}
+                className={`min-h-[32px] rounded-[4px] border px-2.5 py-1 text-xs font-medium transition-colors duration-150 ${
+                  statusFilter === st
+                    ? 'border-[#24221F] bg-[#24221F] text-[#F1EDE5]'
+                    : 'border-[#DDD1C2] bg-[#FFFFFF] text-[#24221F] hover:border-[#24221F]'
+                }`}
+              >
+                {st}
+              </button>
             ))}
-          </select>
-
-          <div className="relative w-full sm:w-64">
-            <Search className="pointer-events-none absolute left-3 top-2.5 h-3.5 w-3.5 text-[#9A9A8A]" />
-            <input
-              type="text"
-              placeholder="Search order #, name, phone..."
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="w-full border border-[#D7C7B5] bg-[#FFFFFF] py-2 pl-8 pr-3 text-xs text-[#24221F] placeholder:text-[#9A9A8A] outline-none focus:border-[#24221F]"
-            />
           </div>
         </div>
-      </div>
+      </Panel>
 
-      {/* C & D: Orders Table + Order Details / Audit Log Inspector */}
-      <div className="grid gap-6 lg:grid-cols-12">
-        <div className="lg:col-span-7 border border-[#D7C7B5] bg-[#FFFFFF] overflow-hidden">
+      {/* C & D: Orders List/Table + Order Details / Audit Log Inspector */}
+      <div className="grid gap-6 lg:grid-cols-12 lg:items-start">
+        <div className="lg:col-span-7 min-w-0">
           {loading ? (
-            <div className="p-8 text-center text-sm text-[#9A9A8A]">Loading orders...</div>
+            <Panel className="p-8 text-center text-sm text-[#5E5C54]">Loading orders...</Panel>
           ) : orders.length === 0 ? (
-            <div className="p-8 text-center text-sm text-[#9A9A8A]">
-              No orders match the current filter.
-            </div>
+            <EmptyState
+              icon={<Package className="h-7 w-7" />}
+              title="No matching orders"
+              description="No orders match the current status, payment, or search filter."
+            />
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-[#D7C7B5] bg-[#F1EDE5] font-mono text-[10px] uppercase tracking-wider text-[#24221F]">
-                  <tr>
-                    <th className="px-4 py-3 font-medium">Order</th>
-                    <th className="px-4 py-3 font-medium">Customer</th>
-                    <th className="px-4 py-3 font-medium">Products</th>
-                    <th className="px-4 py-3 font-medium">Amount</th>
-                    <th className="px-4 py-3 font-medium">Payment</th>
-                    <th className="px-4 py-3 font-medium">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#D7C7B5]/70">
-                  {orders.map((order) => {
-                    const isSelected = selectedId === order.order_id;
-                    return (
-                      <tr
-                        key={order.order_id}
-                        onClick={() => setSearchParams({ selected: order.order_id })}
-                        className={`cursor-pointer transition-colors ${
-                          isSelected ? 'bg-[#F1EDE5]' : 'hover:bg-[#F1EDE5]/40'
-                        }`}
-                      >
-                        <td className="px-4 py-3">
-                          <span className="font-mono font-semibold text-[#A34B3D]">
+            <>
+              {/* Mobile Card View (< md) */}
+              <div className="space-y-3 md:hidden">
+                {orders.map((order) => {
+                  const isSelected = selectedId === order.order_id;
+                  const statusLabel = order.order_status || order.status;
+                  return (
+                    <button
+                      key={order.order_id}
+                      type="button"
+                      onClick={() => handleSelectOrder(order.order_id)}
+                      className={`w-full rounded-[6px] border p-4 text-left shadow-[0_1px_2px_rgba(36,34,31,0.04)] transition-colors ${
+                        isSelected
+                          ? 'border-[#A34B3D] bg-[#F7F4EE]'
+                          : 'border-[#DDD1C2] bg-[#FFFFFF] hover:border-[#24221F]'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="font-mono text-xs font-semibold text-[#A34B3D]">
                             {order.order_id}
                           </span>
-                          <div className="mt-0.5 font-mono text-[10px] text-[#9A9A8A]">
-                            PIN {order.phone_last4}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-[#24221F]">
-                          <div>{order.customer_name}</div>
-                          <div className="font-mono text-[10px] text-[#9A9A8A]">
-                            {order.customer_phone}
-                          </div>
-                        </td>
-                        <td className="px-4 py-3 text-[#24221F]/80">{order.product_name}</td>
-                        <td className="px-4 py-3 font-mono font-medium text-[#24221F]">
-                          ₹{(order.total_amount || order.amount_inr).toLocaleString('en-IN')}
-                        </td>
-                        <td className="px-4 py-3">
+                          <p className="mt-0.5 truncate text-sm font-medium text-[#24221F]">
+                            {order.customer_name}
+                          </p>
+                        </div>
+                        <StatusBadge value={statusLabel} />
+                      </div>
+
+                      <p className="mt-2 line-clamp-2 text-xs text-[#5E5C54]">
+                        {order.product_name}
+                      </p>
+
+                      <div className="mt-3 flex items-center justify-between border-t border-[#DDD1C2]/70 pt-2.5 text-xs">
+                        <span className="font-mono text-[11px] text-[#5E5C54]">
+                          {order.customer_phone || `PIN ${order.phone_last4}`}
+                        </span>
+                        <div className="flex items-center gap-2">
                           <StatusBadge value={order.payment_status} />
-                        </td>
-                        <td className="px-4 py-3">
-                          <StatusBadge value={order.order_status || order.status} />
-                        </td>
+                          <span className="font-mono font-semibold text-[#24221F] tabular-nums">
+                            ₹{(order.total_amount || order.amount_inr).toLocaleString('en-IN')}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table View (md+) */}
+              <Panel className="hidden overflow-hidden md:block">
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="border-b border-[#DDD1C2] bg-[#F7F4EE] font-mono text-[10px] font-medium uppercase tracking-wider text-[#24221F]">
+                      <tr>
+                        <th className="px-4 py-3">Order</th>
+                        <th className="px-4 py-3">Customer</th>
+                        <th className="px-4 py-3">Products</th>
+                        <th className="px-4 py-3">Amount</th>
+                        <th className="px-4 py-3">Payment</th>
+                        <th className="px-4 py-3">Status</th>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                    </thead>
+                    <tbody className="divide-y divide-[#DDD1C2]/70">
+                      {orders.map((order) => {
+                        const isSelected = selectedId === order.order_id;
+                        return (
+                          <tr
+                            key={order.order_id}
+                            onClick={() => handleSelectOrder(order.order_id)}
+                            className={`cursor-pointer transition-colors ${
+                              isSelected ? 'bg-[#F7F4EE]' : 'hover:bg-[#F7F4EE]/50'
+                            }`}
+                          >
+                            <td className="whitespace-nowrap px-4 py-3 align-top">
+                              <span className="font-mono font-semibold text-[#A34B3D]">
+                                {order.order_id}
+                              </span>
+                              <div className="mt-0.5 font-mono text-[10px] text-[#76736A]">
+                                PIN {order.phone_last4}
+                              </div>
+                            </td>
+                            <td className="max-w-[170px] px-4 py-3 align-top text-[#24221F]">
+                              <div className="truncate font-medium">{order.customer_name}</div>
+                              <div className="truncate font-mono text-[10px] text-[#5E5C54]">
+                                {order.customer_phone}
+                              </div>
+                            </td>
+                            <td className="max-w-[200px] px-4 py-3 align-top text-[#24221F]/85">
+                              <div className="line-clamp-2">{order.product_name}</div>
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3 align-top font-mono font-medium text-[#24221F] tabular-nums">
+                              ₹{(order.total_amount || order.amount_inr).toLocaleString('en-IN')}
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3 align-top">
+                              <StatusBadge value={order.payment_status} />
+                            </td>
+                            <td className="whitespace-nowrap px-4 py-3 align-top">
+                              <StatusBadge value={order.order_status || order.status} />
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </Panel>
+            </>
           )}
         </div>
 
-        <aside className="lg:col-span-5">
+        <aside ref={detailRef} className="lg:col-span-5 lg:sticky lg:top-6 min-w-0">
           <OrderManagerDetail
             detail={selectedDetail}
             loading={detailLoading}
             canManage={authenticated}
+            onClose={() => setSearchParams({})}
             onUpdated={(updatedDetail, message) => {
               setSelectedDetail(updatedDetail);
-              setBanner(message);
+              showToast(message);
               setError(null);
-              void fetchOrdersAndStats();
+              void fetchOrdersAndStats(true);
             }}
-            onError={(msg) => setError(msg)}
+            onError={(msg) => {
+              setError(msg);
+              showToast(msg, 'error');
+            }}
           />
         </aside>
       </div>

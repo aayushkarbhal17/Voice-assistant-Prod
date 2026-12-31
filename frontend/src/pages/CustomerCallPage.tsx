@@ -13,11 +13,13 @@ import {
   ArrowUpRight,
   Send,
   Activity,
+  ChevronDown,
 } from 'lucide-react';
 import { api, WS_BASE } from '../api/client';
 import { describeMicrophoneError, VoiceAudioEngine } from '../audio/voiceAudioEngine';
 import { EditorialWaveform } from '../components/EditorialWaveform';
 import { StatusBadge } from '../components/StatusBadge';
+import { INPUT_CLASS, LABEL_CLASS, Panel, SELECT_CLASS } from '../components/ui';
 import type {
   CallDetail,
   HandoffDetails,
@@ -77,6 +79,7 @@ export function CustomerCallPage() {
   const [workletState, setWorkletState] = useState<string>('idle');
   const [pcmChunksSent, setPcmChunksSent] = useState<number>(0);
   const [geminiEvents, setGeminiEvents] = useState<DiagnosticEventItem[]>([]);
+  const [showDiagnostics, setShowDiagnostics] = useState<boolean>(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const audioEngineRef = useRef<VoiceAudioEngine | null>(null);
@@ -373,58 +376,59 @@ export function CustomerCallPage() {
   };
 
   return (
-    <div className="min-h-screen bg-[#F1EDE5] text-[#24221F] flex flex-col">
-      {/* Editorial Top Header */}
-      <header className="border-b border-[#D7C7B5] bg-[#F1EDE5]">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4 sm:px-8">
-          <div className="flex items-baseline gap-4">
-            <span className="font-serif text-2xl font-semibold tracking-tight text-[#24221F]">
+    <div className="flex min-h-[100dvh] flex-col bg-[#F1EDE5] text-[#24221F]">
+      {/* Refined Customer Header */}
+      <header className="border-b border-[#DDD1C2] bg-[#F1EDE5]">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
+          <div className="flex min-w-0 items-baseline gap-3">
+            <span className="font-serif text-xl font-semibold tracking-tight text-[#24221F] sm:text-2xl">
               Aura Skincare
             </span>
-            <span className="hidden font-mono text-[11px] uppercase tracking-[0.18em] text-[#9A9A8A] sm:inline">
+            <span className="hidden truncate font-mono text-[10px] uppercase tracking-[0.16em] text-[#5E5C54] sm:inline">
               Voice Concierge • {voiceSettings?.agent_name ?? 'Aria'}
             </span>
           </div>
 
           <Link
             to="/dashboard"
-            className="inline-flex items-center gap-1.5 border border-[#24221F] bg-[#FFFFFF] px-3.5 py-1.5 text-xs font-medium text-[#24221F] transition-colors hover:bg-[#24221F] hover:text-[#F1EDE5]"
+            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-[4px] border border-[#24221F] bg-[#FFFFFF] px-3 py-1.5 text-xs font-medium text-[#24221F] transition-colors hover:bg-[#24221F] hover:text-[#F1EDE5]"
           >
-            Operations Console
+            <span>Operations</span>
+            <span className="hidden sm:inline">Console</span>
             <ArrowUpRight className="h-3.5 w-3.5" />
           </Link>
         </div>
       </header>
 
       {/* Main Content */}
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-8">
-        <div className="grid gap-8 lg:grid-cols-12">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:px-8 lg:py-8">
+        <div className="grid gap-6 lg:grid-cols-12">
           {/* Left Column: Voice Stage & Controls */}
-          <section className="lg:col-span-7 border border-[#D7C7B5] bg-[#FFFFFF] p-6 sm:p-8 flex flex-col justify-between">
+          <Panel className="lg:col-span-7 flex flex-col justify-between p-5 sm:p-7">
             <div>
               {/* Status Strip */}
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#D7C7B5] pb-4">
-                <div className="flex items-center gap-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[#DDD1C2] pb-3.5">
+                <div className="flex items-center gap-2">
                   <span
                     className={`h-2 w-2 rounded-full ${
                       ariaState === 'speaking'
                         ? 'bg-[#A34B3D]'
                         : ariaState === 'listening'
                           ? 'bg-[#24221F]'
-                          : 'bg-[#9A9A8A]'
+                          : 'bg-[#76736A]'
                     }`}
                   />
-                  <span className="font-mono text-xs uppercase tracking-[0.12em] text-[#24221F]">
+                  <span className="font-mono text-[11px] font-medium uppercase tracking-[0.12em] text-[#24221F]">
                     {statusText[ariaState]}
                   </span>
                 </div>
 
-                <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-[#9A9A8A]">
+                <div className="flex flex-wrap items-center gap-3 font-mono text-[11px] text-[#5E5C54] tabular-nums">
                   <span className="inline-flex items-center gap-1">
                     {wsStatus === 'connected' ? (
                       <Wifi className="h-3.5 w-3.5 text-[#24221F]" />
                     ) : (
-                      <WifiOff className="h-3.5 w-3.5 text-[#9A9A8A]" />
+                      <WifiOff className="h-3.5 w-3.5 text-[#76736A]" />
                     )}
                     {wsStatus}
                   </span>
@@ -432,35 +436,35 @@ export function CustomerCallPage() {
                     {micStatus === 'active' ? (
                       <Mic className="h-3.5 w-3.5 text-[#A34B3D]" />
                     ) : (
-                      <MicOff className="h-3.5 w-3.5 text-[#9A9A8A]" />
+                      <MicOff className="h-3.5 w-3.5 text-[#76736A]" />
                     )}
                     mic {micStatus}
                   </span>
-                  <span className="inline-flex items-center gap-1 text-[#24221F]">
-                    <Clock className="h-3.5 w-3.5 text-[#9A9A8A]" />
+                  <span className="inline-flex items-center gap-1 font-medium text-[#24221F]">
+                    <Clock className="h-3.5 w-3.5 text-[#5E5C54]" />
                     {formatDuration(elapsedSeconds)}
                   </span>
                 </div>
               </div>
 
-              {/* Editorial Title & Custom Waveform */}
-              <div className="py-6 text-center">
-                <p className="font-mono text-[11px] uppercase tracking-[0.2em] text-[#A34B3D]">
+              {/* Editorial Title & Waveform */}
+              <div className="py-5 text-center sm:py-6">
+                <p className="font-mono text-[10px] font-medium uppercase tracking-[0.18em] text-[#A34B3D]">
                   Multilingual Support
                 </p>
-                <h1 className="mt-2 font-serif text-4xl font-semibold tracking-tight text-[#24221F] sm:text-5xl">
+                <h1 className="mt-1.5 font-serif text-3xl font-semibold tracking-tight text-[#24221F] sm:text-4xl">
                   Speak with {voiceSettings?.agent_name ?? 'Aria'}
                 </h1>
-                <p className="mx-auto mt-3 max-w-md text-sm leading-relaxed text-[#9A9A8A]">
+                <p className="mx-auto mt-2.5 max-w-md text-sm leading-relaxed text-[#5E5C54]">
                   {voiceSettings?.greeting_message ??
-                    'Ask about order tracking, cancellations, returns, or delivery details in English, Hindi, or Hinglish.'}
+                    'Ask about products, new orders, tracking, cancellations, or returns in English, Hindi, or Hinglish.'}
                 </p>
 
-                <div className="mt-6">
+                <div className="mt-5">
                   <EditorialWaveform levels={waveLevels} state={ariaState} />
                 </div>
 
-                <div className="mt-2 flex flex-wrap items-center justify-center gap-4 font-mono text-[11px] text-[#9A9A8A]">
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 font-mono text-[11px] text-[#5E5C54]">
                   <span className="inline-flex items-center gap-1.5">
                     <Globe className="h-3.5 w-3.5 text-[#24221F]" />
                     {detectedLanguage
@@ -468,63 +472,64 @@ export function CustomerCallPage() {
                       : LANGUAGE_LABELS[languageMode]}
                   </span>
                   {latestLatencyMs !== null && (
-                    <span>Response latency: {Math.round(latestLatencyMs)} ms</span>
+                    <span className="tabular-nums">
+                      Response latency: {Math.round(latestLatencyMs)} ms
+                    </span>
                   )}
                 </div>
               </div>
 
               {/* Warnings & Errors */}
               {health && !health.voice_provider.configured && (
-                <div className="mb-5 border border-[#A34B3D]/40 bg-[#F1EDE5] p-3.5 text-xs text-[#24221F]">
-                  <p className="font-medium text-[#A34B3D]">
+                <div className="mb-4 rounded-[6px] border border-[#A34B3D]/45 bg-[#F7F4EE] p-3.5 text-xs text-[#24221F]">
+                  <p className="font-semibold text-[#A34B3D]">
                     Gemini Live API Key Not Configured
                   </p>
-                  <p className="mt-1 text-[#24221F]/80">
-                    {health.voice_provider.detail}
-                  </p>
+                  <p className="mt-1 text-[#5E5C54]">{health.voice_provider.detail}</p>
                 </div>
               )}
 
               {micError && (
-                <div className="mb-5 flex items-start gap-2.5 border border-[#A34B3D] bg-[#A34B3D]/10 p-3.5 text-xs text-[#24221F]">
+                <div className="mb-4 flex items-start gap-2.5 rounded-[6px] border border-[#A34B3D] bg-[#A34B3D]/8 p-3.5 text-xs text-[#24221F]">
                   <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-[#A34B3D]" />
-                  <div>
-                    <p className="font-semibold text-[#A34B3D]">Microphone Permission Required</p>
-                    <p className="mt-0.5">{micError}</p>
+                  <div className="min-w-0">
+                    <p className="font-semibold text-[#8C3D31]">Microphone Permission Required</p>
+                    <p className="mt-0.5 text-[#24221F]/90">{micError}</p>
                   </div>
                 </div>
               )}
 
               {error && (
-                <div className="mb-5 border border-[#A34B3D] bg-[#A34B3D]/10 p-3.5 text-xs text-[#A34B3D]">
+                <div className="mb-4 rounded-[6px] border border-[#A34B3D] bg-[#A34B3D]/8 p-3.5 text-xs text-[#8C3D31]">
                   {error}
                 </div>
               )}
 
               {handoffInfo && (
-                <div className="mb-5 border border-[#24221F] bg-[#F1EDE5] p-4 text-xs">
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#A34B3D]">
+                <div className="mb-4 rounded-[6px] border border-[#24221F]/40 bg-[#F7F4EE] p-4 text-xs">
+                  <p className="font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[#A34B3D]">
                     Escalated to Human Specialist
                   </p>
                   <p className="mt-1 font-medium text-[#24221F]">
                     Customer: {handoffInfo.customer_name} • Order: {handoffInfo.verified_order}
                   </p>
-                  <p className="mt-1 text-[#24221F]/80">Reason: {handoffInfo.reason}</p>
-                  <p className="mt-1 text-[#9A9A8A]">{handoffInfo.conversation_summary}</p>
+                  <p className="mt-1 text-[#24221F]/85">Reason: {handoffInfo.reason}</p>
+                  <p className="mt-1 text-[#5E5C54]">{handoffInfo.conversation_summary}</p>
                 </div>
               )}
 
               {/* Call Pre-Settings */}
-              <div className="grid gap-4 border-t border-[#D7C7B5] pt-5 sm:grid-cols-3">
+              <div className="grid gap-3 border-t border-[#DDD1C2] pt-5 sm:grid-cols-3">
                 <div>
-                  <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
+                  <label htmlFor="call-language" className={LABEL_CLASS}>
                     Language
                   </label>
                   <select
+                    id="call-language"
                     value={languageMode}
                     disabled={isCallInProgress}
                     onChange={(e) => setLanguageMode(e.target.value as LanguageModeOption)}
-                    className="w-full border border-[#D7C7B5] bg-[#F1EDE5]/60 px-2.5 py-2 text-xs text-[#24221F] outline-none focus:border-[#24221F] disabled:opacity-60"
+                    className={`${SELECT_CLASS} mt-1.5`}
                   >
                     <option value="auto">Auto-detect</option>
                     <option value="en">English</option>
@@ -534,43 +539,45 @@ export function CustomerCallPage() {
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
+                  <label htmlFor="call-name" className={LABEL_CLASS}>
                     Your Name
                   </label>
                   <input
+                    id="call-name"
                     type="text"
                     placeholder="Optional"
                     value={customerName}
                     disabled={isCallInProgress}
                     onChange={(e) => setCustomerName(e.target.value)}
-                    className="w-full border border-[#D7C7B5] bg-[#F1EDE5]/60 px-2.5 py-2 text-xs text-[#24221F] placeholder:text-[#9A9A8A] outline-none focus:border-[#24221F] disabled:opacity-60"
+                    className={`${INPUT_CLASS} mt-1.5`}
                   />
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
+                  <label htmlFor="call-order-id" className={LABEL_CLASS}>
                     Order ID
                   </label>
                   <input
+                    id="call-order-id"
                     type="text"
                     placeholder="e.g. ORD-101"
                     value={orderId}
                     disabled={isCallInProgress}
                     onChange={(e) => setOrderId(e.target.value)}
-                    className="w-full border border-[#D7C7B5] bg-[#F1EDE5]/60 px-2.5 py-2 font-mono text-xs text-[#24221F] placeholder:text-[#9A9A8A] outline-none focus:border-[#24221F] disabled:opacity-60"
+                    className={`${INPUT_CLASS} mt-1.5 font-mono`}
                   />
                 </div>
               </div>
             </div>
 
             {/* Start / End Controls */}
-            <div className="mt-6 flex items-center gap-3 pt-2">
+            <div className="mt-6 flex items-center gap-3 pt-1">
               {!isCallInProgress ? (
                 <button
                   type="button"
                   disabled={isBusy || voiceSettings?.is_active === false}
                   onClick={handleStartCall}
-                  className="inline-flex flex-1 items-center justify-center gap-2.5 bg-[#A34B3D] px-6 py-3.5 text-sm font-medium text-[#FFFFFF] transition-colors hover:bg-[#8c3d31] disabled:cursor-not-allowed disabled:opacity-50"
+                  className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2.5 rounded-[4px] bg-[#A34B3D] px-6 py-3 text-sm font-medium text-[#FFFFFF] transition-colors duration-150 hover:bg-[#8C3D31] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Phone className="h-4 w-4" />
                   {isBusy ? 'Connecting Microphone & Session...' : 'Start Call'}
@@ -580,57 +587,62 @@ export function CustomerCallPage() {
                   type="button"
                   disabled={isBusy}
                   onClick={handleEndCall}
-                  className="inline-flex flex-1 items-center justify-center gap-2.5 border border-[#24221F] bg-[#24221F] px-6 py-3.5 text-sm font-medium text-[#F1EDE5] transition-colors hover:bg-[#A34B3D] hover:border-[#A34B3D] disabled:opacity-50"
+                  className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2.5 rounded-[4px] border border-[#24221F] bg-[#24221F] px-6 py-3 text-sm font-medium text-[#F1EDE5] transition-colors duration-150 hover:border-[#A34B3D] hover:bg-[#A34B3D] disabled:opacity-50"
                 >
                   <PhoneOff className="h-4 w-4" />
                   {isBusy ? 'Ending Call...' : 'End Call'}
                 </button>
               )}
             </div>
-          </section>
+          </Panel>
 
-          {/* Right Column: Live Transcript, Diagnostics & Policy Summary */}
+          {/* Right Column: Live Transcript & Collapsible Diagnostics */}
           <aside className="lg:col-span-5 flex flex-col gap-5">
-            <div className="border border-[#D7C7B5] bg-[#FFFFFF] p-6 flex flex-col h-[390px]">
-              <div className="flex items-center justify-between border-b border-[#D7C7B5] pb-3">
+            <Panel className="flex h-[340px] flex-col p-5 sm:h-[420px] sm:p-6">
+              <div className="flex items-center justify-between border-b border-[#DDD1C2] pb-3">
                 <h2 className="font-serif text-xl font-semibold text-[#24221F]">
                   Live Transcript
                 </h2>
-                <div className="flex items-center gap-2">
-                  {activeCall && <StatusBadge value={activeCall.status} />}
-                </div>
+                {activeCall && <StatusBadge value={activeCall.status} />}
               </div>
 
-              <div className="mt-4 flex-1 space-y-3 overflow-y-auto pr-1">
+              <div
+                className={`mt-4 flex-1 space-y-2.5 ${
+                  transcript.length === 0 ? 'overflow-hidden' : 'overflow-y-auto pr-1'
+                }`}
+              >
                 {transcript.length === 0 ? (
-                  <div className="flex h-full items-center justify-center border border-dashed border-[#D7C7B5] bg-[#F1EDE5]/50 p-6 text-center">
-                    <p className="text-xs leading-relaxed text-[#9A9A8A]">
-                      Press Start Call and allow microphone access. Spoken utterances from you and
-                      Aria appear here in real time.
+                  <div className="flex h-full items-center justify-center rounded-[6px] border border-dashed border-[#C9B9A5] bg-[#F7F4EE]/70 p-6 text-center">
+                    <p className="max-w-xs text-xs leading-relaxed text-[#5E5C54]">
+                      Press <strong className="font-medium text-[#24221F]">Start Call</strong> and
+                      allow microphone access. Spoken utterances from you and Aria appear here in
+                      real time.
                     </p>
                   </div>
                 ) : (
                   transcript.map((entry) => (
                     <div
                       key={`${entry.id}-${entry.timestamp}`}
-                      className={`border p-3 ${
+                      className={`rounded-[6px] border p-3 ${
                         entry.speaker === 'aria'
-                          ? 'border-[#D7C7B5] bg-[#F1EDE5]/60'
+                          ? 'border-[#DDD1C2] bg-[#F7F4EE]'
                           : entry.speaker === 'customer'
                             ? 'border-[#24221F]/25 bg-[#FFFFFF]'
-                            : 'border-[#D7C7B5] bg-[#F1EDE5]/30'
+                            : 'border-[#DDD1C2] bg-[#F7F4EE]/50'
                       }`}
                     >
-                      <div className="flex items-center justify-between font-mono text-[10px] uppercase tracking-wider text-[#9A9A8A]">
+                      <div className="flex items-center justify-between gap-2 font-mono text-[10px] uppercase tracking-wider text-[#5E5C54]">
                         <span
                           className={
-                            entry.speaker === 'aria' ? 'text-[#A34B3D] font-semibold' : 'text-[#24221F]'
+                            entry.speaker === 'aria'
+                              ? 'font-semibold text-[#A34B3D]'
+                              : 'font-semibold text-[#24221F]'
                           }
                         >
                           {entry.speaker === 'aria' ? 'Aria' : entry.speaker}
                           {entry.interrupted ? ' (interrupted)' : ''}
                         </span>
-                        <span>
+                        <span className="tabular-nums">
                           {entry.latency_ms ? `${Math.round(entry.latency_ms)}ms • ` : ''}
                           {new Date(entry.timestamp).toLocaleTimeString()}
                         </span>
@@ -643,77 +655,101 @@ export function CustomerCallPage() {
               </div>
 
               {isCallInProgress && wsStatus === 'connected' && health?.voice_provider.configured && (
-                <form onSubmit={handleSendTextTurn} className="mt-3 flex gap-2 border-t border-[#D7C7B5] pt-3">
+                <form
+                  onSubmit={handleSendTextTurn}
+                  className="mt-3 flex gap-2 border-t border-[#DDD1C2] pt-3"
+                >
                   <input
                     type="text"
                     placeholder="Optional typed message..."
                     value={textDraft}
                     onChange={(e) => setTextDraft(e.target.value)}
-                    className="flex-1 border border-[#D7C7B5] bg-[#F1EDE5]/50 px-3 py-1.5 text-xs text-[#24221F] placeholder:text-[#9A9A8A] outline-none focus:border-[#24221F]"
+                    className={INPUT_CLASS}
                   />
                   <button
                     type="submit"
-                    className="inline-flex items-center gap-1 border border-[#24221F] bg-[#24221F] px-3 py-1.5 text-xs text-[#F1EDE5] hover:bg-[#A34B3D] hover:border-[#A34B3D]"
+                    aria-label="Send message"
+                    className="inline-flex min-h-[38px] shrink-0 items-center justify-center rounded-[4px] border border-[#24221F] bg-[#24221F] px-3.5 text-xs text-[#F1EDE5] transition-colors hover:border-[#A34B3D] hover:bg-[#A34B3D]"
                   >
-                    <Send className="h-3 w-3" />
+                    <Send className="h-3.5 w-3.5" />
                   </button>
                 </form>
               )}
-            </div>
+            </Panel>
 
-            {/* Step 4 Live Diagnostic Panel */}
-            <div className="border border-[#D7C7B5] bg-[#FFFFFF] p-5">
-              <div className="flex items-center justify-between border-b border-[#D7C7B5] pb-2.5">
+            {/* Compact / Collapsible Session Diagnostics */}
+            <Panel className="p-4 sm:p-5">
+              <button
+                type="button"
+                onClick={() => setShowDiagnostics((v) => !v)}
+                className="flex w-full items-center justify-between gap-2 text-left"
+                aria-expanded={showDiagnostics}
+              >
                 <div className="flex items-center gap-2">
                   <Activity className="h-3.5 w-3.5 text-[#A34B3D]" />
-                  <p className="font-mono text-[10px] uppercase tracking-[0.16em] text-[#24221F]">
+                  <span className="font-mono text-[10px] font-medium uppercase tracking-[0.14em] text-[#24221F]">
                     Session Diagnostics
-                  </p>
+                  </span>
                 </div>
-                <span className="font-mono text-[10px] text-[#9A9A8A]">
-                  {health?.silence_watchdog?.enabled
-                    ? `Silence ${health.silence_watchdog.checkin_seconds}s / ${health.silence_watchdog.end_seconds}s`
-                    : 'Silence timer off'}
-                </span>
-              </div>
+                <div className="flex items-center gap-2.5 font-mono text-[10px] text-[#5E5C54]">
+                  <span className="tabular-nums">
+                    {geminiConnStatus} • {pcmChunksSent} PCM
+                  </span>
+                  <ChevronDown
+                    className={`h-3.5 w-3.5 transition-transform duration-150 ${
+                      showDiagnostics ? 'rotate-180' : ''
+                    }`}
+                  />
+                </div>
+              </button>
 
-              <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 font-mono text-[11px]">
-                <div>
-                  <dt className="text-[#9A9A8A]">Gemini</dt>
-                  <dd className="text-[#24221F] truncate">{geminiConnStatus}</dd>
-                </div>
-                <div>
-                  <dt className="text-[#9A9A8A]">State</dt>
-                  <dd className="text-[#24221F]">{ariaState}</dd>
-                </div>
-                <div>
-                  <dt className="text-[#9A9A8A]">Mic Track</dt>
-                  <dd className="text-[#24221F] truncate">{micTrackState}</dd>
-                </div>
-                <div>
-                  <dt className="text-[#9A9A8A]">AudioWorklet</dt>
-                  <dd className="text-[#24221F]">{workletState}</dd>
-                </div>
-                <div className="col-span-2 flex justify-between border-t border-[#D7C7B5]/60 pt-2">
-                  <dt className="text-[#9A9A8A]">PCM Chunks Sent</dt>
-                  <dd className="font-semibold text-[#A34B3D]">{pcmChunksSent}</dd>
-                </div>
-              </dl>
-
-              {geminiEvents.length > 0 && (
-                <div className="mt-3 max-h-28 space-y-1 overflow-y-auto border-t border-[#D7C7B5]/60 pt-2 font-mono text-[10px]">
-                  {geminiEvents.map((ev, idx) => (
-                    <div key={idx} className="flex justify-between gap-2 text-[#24221F]/80">
-                      <span className="truncate">
-                        <strong className="text-[#A34B3D]">{ev.event}</strong>{' '}
-                        {ev.detail ? `• ${ev.detail}` : ''}
-                      </span>
-                      <span className="shrink-0 text-[#9A9A8A]">{ev.timestamp}</span>
+              {showDiagnostics && (
+                <div className="mt-3 border-t border-[#DDD1C2] pt-3">
+                  <dl className="grid grid-cols-2 gap-x-4 gap-y-2 font-mono text-[11px]">
+                    <div>
+                      <dt className="text-[#5E5C54]">Gemini</dt>
+                      <dd className="truncate text-[#24221F]">{geminiConnStatus}</dd>
                     </div>
-                  ))}
+                    <div>
+                      <dt className="text-[#5E5C54]">State</dt>
+                      <dd className="text-[#24221F]">{ariaState}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-[#5E5C54]">Mic Track</dt>
+                      <dd className="truncate text-[#24221F]">{micTrackState}</dd>
+                    </div>
+                    <div>
+                      <dt className="text-[#5E5C54]">AudioWorklet</dt>
+                      <dd className="text-[#24221F]">{workletState}</dd>
+                    </div>
+                    <div className="col-span-2 flex justify-between border-t border-[#DDD1C2]/70 pt-2">
+                      <dt className="text-[#5E5C54]">Silence Watchdog</dt>
+                      <dd className="text-[#24221F]">
+                        {health?.silence_watchdog?.enabled
+                          ? `${health.silence_watchdog.checkin_seconds}s / ${health.silence_watchdog.end_seconds}s`
+                          : 'Disabled'}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  {geminiEvents.length > 0 && (
+                    <div className="mt-3 max-h-28 space-y-1 overflow-y-auto border-t border-[#DDD1C2]/70 pt-2 font-mono text-[10px]">
+                      {geminiEvents.map((ev, idx) => (
+                        <div key={idx} className="flex justify-between gap-2 text-[#24221F]/85">
+                          <span className="truncate">
+                            <strong className="text-[#A34B3D]">{ev.event}</strong>{' '}
+                            {ev.detail ? `• ${ev.detail}` : ''}
+                          </span>
+                          <span className="shrink-0 tabular-nums text-[#5E5C54]">
+                            {ev.timestamp}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               )}
-            </div>
+            </Panel>
           </aside>
         </div>
       </main>

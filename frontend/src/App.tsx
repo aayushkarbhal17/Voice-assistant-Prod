@@ -1,6 +1,7 @@
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { DashboardLayout } from './components/DashboardLayout';
 import { ManagerAuthGuard } from './components/ManagerAuthGuard';
+import { ToastProvider } from './components/ToastProvider';
 import { ManagerAuthProvider } from './context/ManagerAuthContext';
 import { CustomerCallPage } from './pages/CustomerCallPage';
 import { DashboardOverviewPage } from './pages/DashboardOverviewPage';
@@ -14,8 +15,9 @@ import { SettingsPage } from './pages/SettingsPage';
 
 export function App() {
   return (
-    <ManagerAuthProvider>
-      <BrowserRouter>
+    <ToastProvider>
+      <ManagerAuthProvider>
+        <BrowserRouter>
         <Routes>
           <Route path="/" element={<CustomerCallPage />} />
 
@@ -41,6 +43,7 @@ export function App() {
         </Routes>
       </BrowserRouter>
     </ManagerAuthProvider>
+  </ToastProvider>
   );
 }
 
