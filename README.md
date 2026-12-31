@@ -59,7 +59,7 @@ Customers speak naturally with **Aria** in **English, Hindi, or Hinglish** over 
 
 - **Frontend**: React 19, TypeScript, Vite 6, Tailwind CSS v4, React Router v7, Lucide Icons, Web Audio API (`AudioWorkletNode`, `AnalyserNode`, `AudioBufferSourceNode`)
 - **Backend**: Python 3.14, FastAPI, Uvicorn, SQLAlchemy 2, Pydantic v2, Google Gen AI SDK (`google-genai`), WebSockets
-- **Database**: SQLite (`backend/aria.db`) with idempotent `run_safe_migrations()`
+- **Database**: Supabase PostgreSQL (orders, line items, audit logs, product catalog, authorized managers, live escalations) + SQLite (`backend/aria.db`) for local call telemetry & fallback with idempotent `run_safe_migrations()`
 
 ---
 
@@ -100,12 +100,16 @@ Required environment variables in `.env`:
 - `SILENCE_AUTO_END_ENABLED=true`
 - `SILENCE_CHECKIN_SECONDS=15`
 - `SILENCE_END_SECONDS=30`
+- `DEFAULT_MANAGER_PHONE=9892409460`
+- `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM_NUMBER`, `PUBLIC_WEBHOOK_BASE_URL` — Backend-only Twilio Voice credentials for live manager handoff calls
 
 ### 1b. Supabase Schema, RLS & Manager Provisioning
 Run the SQL migration scripts in your **Supabase SQL Editor** in order:
 1. [001_supabase_orders_schema.sql](file:///c:/Users/Asus/Aria/supabase/migrations/001_supabase_orders_schema.sql) — creates `managers`, `orders`, `order_items`, `audit_logs`, `public.is_manager()`, strict RLS policies, and `supabase_realtime` publication.
 2. [002_seed_aura_orders.sql](file:///c:/Users/Asus/Aria/supabase/migrations/002_seed_aura_orders.sql) — idempotently seeds the 6 canonical Aura Skincare orders (`ORD-101`..`ORD-106`), `order_items`, and initial `audit_logs`.
-3. Create a manager user in **Supabase Auth → Users**, then authorize them in SQL Editor:
+3. [003_manager_escalations.sql](file:///c:/Users/Asus/Aria/supabase/migrations/003_manager_escalations.sql) — creates `manager_escalations` with RLS and Realtime publication.
+4. [004_products_and_order_cancellation.sql](file:///c:/Users/Asus/Aria/supabase/migrations/004_products_and_order_cancellation.sql) — creates/seeds `public.products`, adds `cancelled_at`, `cancellation_reason`, and `idempotency_key` on `orders`, and allows `'aria'` in `audit_logs.actor_role`.
+5. Create a manager user in **Supabase Auth → Users**, then authorize them in SQL Editor:
 ```sql
 INSERT INTO public.managers (user_id, email, full_name, role)
 SELECT id, email, 'Operations Manager', 'manager'
