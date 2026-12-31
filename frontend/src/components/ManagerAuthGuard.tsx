@@ -156,7 +156,19 @@ export function ManagerAuthGuard({ children }: { children: ReactNode }) {
             </div>
           </form>
 
-          <div className="mt-6 border-t border-[#DDD1C2] pt-4">
+          <div className="mt-4 rounded-[4px] border border-[#DDD1C2] bg-[#F7F4EE] px-3.5 py-2.5 text-xs">
+            <p className="font-mono text-[10px] font-medium uppercase tracking-[0.12em] text-[#A34B3D]">
+              Demo Credentials
+            </p>
+            <p className="mt-1 font-mono text-[11px] text-[#24221F]">
+              Email: demo@aur.in
+            </p>
+            <p className="font-mono text-[11px] text-[#24221F]">
+              Password: Demo123
+            </p>
+          </div>
+
+          <div className="mt-5 border-t border-[#DDD1C2] pt-4">
             <Link
               to="/"
               className="inline-flex items-center gap-1.5 font-mono text-[11px] text-[#5E5C54] transition-colors hover:text-[#24221F]"
