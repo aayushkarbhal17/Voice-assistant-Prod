@@ -254,7 +254,7 @@ export function CallDetailPage() {
                         : 'font-semibold text-[#24221F]'
                     }
                   >
-                    #{entry.id} • {entry.speaker === 'aria' ? 'Aria' : entry.speaker}
+                    #{entry.id} • {entry.speaker === 'aria' ? 'Your Ai Assistant' : entry.speaker}
                     {entry.interrupted ? ' (interrupted)' : ''}
                   </span>
                   <span className="tabular-nums">

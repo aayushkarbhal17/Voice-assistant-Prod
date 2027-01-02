@@ -161,7 +161,7 @@ export function ManagerAuthGuard({ children }: { children: ReactNode }) {
               Demo Credentials
             </p>
             <p className="mt-1 font-mono text-[11px] text-[#24221F]">
-              Email: demo@aur.in
+              Email: demo@aura.in
             </p>
             <p className="font-mono text-[11px] text-[#24221F]">
               Password: Demo123

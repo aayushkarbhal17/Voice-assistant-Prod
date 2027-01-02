@@ -57,7 +57,10 @@ export function DashboardLayout() {
               Aura Skincare
             </p>
             <p className="mt-1 font-serif text-xl font-semibold tracking-tight text-[#F1EDE5]">
-              Aria Operations
+              Your Ai Assistant
+            </p>
+            <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#9A9A8A]">
+              Operations
             </p>
           </div>
           <button
@@ -145,7 +148,9 @@ export function DashboardLayout() {
 
       <header className="sticky top-0 z-30 flex h-14 items-center justify-between border-b border-[#24221F]/20 bg-[#24221F] px-4 text-[#F1EDE5] lg:hidden">
         <div className="flex min-w-0 items-baseline gap-2.5">
-          <span className="font-serif text-lg font-semibold tracking-tight">Aria</span>
+          <span className="shrink-0 font-serif text-base font-semibold tracking-tight sm:text-lg">
+            Your Ai Assistant
+          </span>
           <span className="truncate font-mono text-[10px] uppercase tracking-[0.14em] text-[#9A9A8A]">
             {activeLabel}
           </span>

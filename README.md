@@ -1,8 +1,8 @@
-# Aria — Aura Skincare Multilingual AI Voice Agent
+# Your Ai Assistant — Aura Skincare Multilingual AI Voice Agent
 
 A production-oriented, browser-based multilingual AI voice customer support system for **Aura Skincare**, built for the Datastraw engineering assessment.
 
-Customers speak naturally with **Aria** in **English, Hindi, or Hinglish** over real-time bidirectional audio powered by the **Google Gemini Live API (`google-genai`)**, while support managers supervise live calls, tune voice behaviour in **Voice Studio**, enforce deterministic brand policies, and audit **Option C Call Quality Scores** from a dedicated Operations Console.
+Customers speak naturally with **Your Ai Assistant** in **English, Hindi, or Hinglish** over real-time bidirectional audio powered by the **Google Gemini Live API (`google-genai`)**, while support managers supervise live calls, tune voice behaviour in **Voice Studio**, enforce deterministic brand policies, and audit **Option C Call Quality Scores** from a dedicated Operations Console.
 
 ---
 
@@ -11,7 +11,7 @@ Customers speak naturally with **Aria** in **English, Hindi, or Hinglish** over 
 ```text
 +--------------------------------------+          REST (/api/v1/*) + WS (/ws/calls/{id})         +----------------------------------------+
 |          React + Vite UI             | <------------------------------------------------------> |           FastAPI Backend              |
-|                                      |     16 kHz PCM Mic  -->   <-- 24 kHz PCM Aria Audio      |                                        |
+|                                      |     16 kHz PCM Mic  -->   <-- 24 kHz PCM Audio                 |                                        |
 |  1. Customer Call Desk (/)           |                                                          |  - LiveCallBridge + Silence Watchdog   |
 |     - AudioWorklet 16kHz PCM         |                                                          |  - PolicyEngine (7 immutable rules)    |
 |     - AudioBufferSource 24kHz        |                                                          |  - ToolCallingService (DB-verified)    |
@@ -38,7 +38,7 @@ Customers speak naturally with **Aria** in **English, Hindi, or Hinglish** over 
 
 - **Real-Time Bidirectional Voice (`Gemini Live API`)**: Native audio input/output with server-side VAD, automatic English/Hindi/Hinglish detection and mid-call language switching, barge-in interruption, response latency measurement, and silence check-in + polite auto-termination.
 - **Voice Studio**: Live-applied playback speed (`0.7x–1.3x`), tone (`Friendly`, `Formal`, `Empathetic`), language mode (`Auto-detect`, `English`, `Hindi`, `Hinglish`), reply length (`Short`, `Detailed`), policy-bounded custom instructions, reset to defaults, and genuine Gemini WAV voice previews (`Aoede`, `Kore`, `Puck`, `Charon` — locked per session, clearly labeled *Applies from next call*).
-- **Server-Side Validated Tool Calling (`Aria` → Backend → Supabase)**:
+- **Server-Side Validated Tool Calling (`Your Ai Assistant` → Backend → Supabase)**:
   - `get_products(search, available_only)`: Queries the Aura Skincare catalog and stock availability.
   - `create_order(...)`: Validates product availability & pricing server-side, computes shipping & COD eligibility, enforces idempotency keys, and persists new orders + line items + audit logs to Supabase.
   - `get_order_details(order_number, customer_phone)`: Normalizes typed and spoken IDs/digits (`"O R D one zero one"` → `ORD-101`, `"AURA1025"` → `AURA-1025`) and enforces verification before disclosing any data.

@@ -106,7 +106,7 @@ export function CustomerCallPage() {
       })
       .catch((err: unknown) => {
         if (!mounted) return;
-        setError(err instanceof Error ? err.message : 'Unable to reach Aria backend.');
+        setError(err instanceof Error ? err.message : 'Unable to reach Your Ai Assistant backend.');
       });
 
     return () => {
@@ -370,7 +370,7 @@ export function CustomerCallPage() {
     connecting: 'Establishing Voice Session',
     listening: 'Listening to You',
     thinking: 'Checking Aura Records',
-    speaking: 'Aria is Speaking',
+    speaking: 'Your Ai Assistant is Speaking',
     interrupted: 'Listening (Interrupted)',
     ended: 'Call Completed',
   };
@@ -385,7 +385,7 @@ export function CustomerCallPage() {
               Aura Skincare
             </span>
             <span className="hidden truncate font-mono text-[10px] uppercase tracking-[0.16em] text-[#5E5C54] sm:inline">
-              Voice Concierge • {voiceSettings?.agent_name ?? 'Aria'}
+              Voice Concierge • {voiceSettings?.agent_name ?? 'Your Ai Assistant'}
             </span>
           </div>
 
@@ -453,7 +453,7 @@ export function CustomerCallPage() {
                   Multilingual Support
                 </p>
                 <h1 className="mt-1.5 font-serif text-3xl font-semibold tracking-tight text-[#24221F] sm:text-4xl">
-                  Speak with {voiceSettings?.agent_name ?? 'Aria'}
+                  Speak with {voiceSettings?.agent_name ?? 'Your Ai Assistant'}
                 </h1>
                 <p className="mx-auto mt-2.5 max-w-md text-sm leading-relaxed text-[#5E5C54]">
                   {voiceSettings?.greeting_message ??
@@ -615,7 +615,7 @@ export function CustomerCallPage() {
                   <div className="flex h-full items-center justify-center rounded-[6px] border border-dashed border-[#C9B9A5] bg-[#F7F4EE]/70 p-6 text-center">
                     <p className="max-w-xs text-xs leading-relaxed text-[#5E5C54]">
                       Press <strong className="font-medium text-[#24221F]">Start Call</strong> and
-                      allow microphone access. Spoken utterances from you and Aria appear here in
+                      allow microphone access. Spoken utterances from you and Your Ai Assistant appear here in
                       real time.
                     </p>
                   </div>
@@ -639,7 +639,7 @@ export function CustomerCallPage() {
                               : 'font-semibold text-[#24221F]'
                           }
                         >
-                          {entry.speaker === 'aria' ? 'Aria' : entry.speaker}
+                          {entry.speaker === 'aria' ? 'Your Ai Assistant' : entry.speaker}
                           {entry.interrupted ? ' (interrupted)' : ''}
                         </span>
                         <span className="tabular-nums">

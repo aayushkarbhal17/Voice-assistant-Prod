@@ -155,7 +155,7 @@ export function VoiceStudioPage() {
         <PageHeader
           eyebrow="Manager Voice Controls"
           title="Voice Studio"
-          description="Configure Aria's live playback speed, conversational tone, Gemini voice profile, language behaviour, and policy-bounded instructions."
+          description="Configure Your Ai Assistant's live playback speed, conversational tone, Gemini voice profile, language behaviour, and policy-bounded instructions."
           actions={
             <Button variant="secondary" size="md" onClick={loadStudio}>
               Retry
@@ -174,7 +174,7 @@ export function VoiceStudioPage() {
       <PageHeader
         eyebrow="Manager Voice Controls"
         title="Voice Studio"
-        description="Configure Aria's live playback speed, conversational tone, Gemini voice profile, language behaviour, and policy-bounded instructions."
+        description="Configure Your Ai Assistant's live playback speed, conversational tone, Gemini voice profile, language behaviour, and policy-bounded instructions."
         actions={
           <>
             <Button

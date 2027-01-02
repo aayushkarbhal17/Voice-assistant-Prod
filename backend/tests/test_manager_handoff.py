@@ -368,7 +368,7 @@ def test_twilio_outbound_call_signature_bridge_and_duplicate_guard():
         assert ring_resp.status_code == 200
         assert ring_resp.json()["status"] == "Calling"
 
-        # Manager answers -> /answer returns Aria's exact intro + Gather
+        # Manager answers -> /answer returns Your Ai Assistant's exact intro + Gather
         answer_url = f"{settings.resolved_public_webhook_base_url}/api/v1/telephony/twilio/answer?escalation_id={escalation_id}"
         answer_params = {"CallSid": "CA999888777", "CallStatus": "in-progress"}
         answer_sig = telephony_service.compute_twilio_signature(
@@ -380,7 +380,7 @@ def test_twilio_outbound_call_signature_bridge_and_duplicate_guard():
             headers={"X-Twilio-Signature": answer_sig},
         )
         assert ans_resp.status_code == 200
-        assert "Hello, this is Aura Skincare&#x27;s AI assistant Aria." in ans_resp.text
+        assert "Hello, this is Aura Skincare&#x27;s AI assistant Your Ai Assistant." in ans_resp.text
         assert "ORD-103" in ans_resp.text
         assert "<Gather" in ans_resp.text
 

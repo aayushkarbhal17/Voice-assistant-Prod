@@ -203,7 +203,7 @@ export function LiveAgentPage() {
                     >
                       <div className="flex justify-between font-mono text-[10px] uppercase text-[#5E5C54]">
                         <span className="font-semibold text-[#24221F]">
-                          {entry.speaker === 'aria' ? 'Aria' : entry.speaker}
+                          {entry.speaker === 'aria' ? 'Your Ai Assistant' : entry.speaker}
                         </span>
                         <span className="tabular-nums">
                           {new Date(entry.timestamp).toLocaleTimeString()}

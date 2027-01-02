@@ -103,7 +103,7 @@ def create_call(db: Session, payload: CallCreateRequest) -> Call:
         else (
             f"Call session initialized. {provider_status.detail}"
             if voice_settings.is_active
-            else "Aria is currently paused by the support manager."
+            else "Your Ai Assistant is currently paused by the support manager."
         )
     )
     db.add(
@@ -167,7 +167,7 @@ def end_call(db: Session, call_id: str, payload: CallEndRequest) -> Call:
     if not call.summary:
         aria_turns = [t for t in call.transcripts if t.speaker == "aria"]
         if aria_turns:
-            call.summary = f"Intent: {intent.replace('_', ' ')}. {len(aria_turns)} Aria turn(s) recorded."
+            call.summary = f"Intent: {intent.replace('_', ' ')}. {len(aria_turns)} Your Ai Assistant turn(s) recorded."
         else:
             call.summary = f"Session closed ({payload.outcome})."
 

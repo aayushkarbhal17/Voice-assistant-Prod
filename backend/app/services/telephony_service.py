@@ -139,7 +139,7 @@ def build_manager_intro_text(
     escalation_reason: str,
 ) -> str:
     parts = [
-        "Hello, this is Aura Skincare's AI assistant Aria. "
+        "Hello, this is Aura Skincare's AI assistant Your Ai Assistant. "
         "I'm connecting you with a customer who needs manual assistance."
     ]
     if customer_name:

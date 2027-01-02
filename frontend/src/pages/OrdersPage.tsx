@@ -232,7 +232,7 @@ export function OrdersPage() {
             Manager Order Console
           </h1>
           <p className="mt-1.5 text-sm text-[#5E5C54]">
-            Create, verify, track, edit, and audit orders synchronized with Aria&apos;s live voice
+            Create, verify, track, edit, and audit orders synchronized with Your Ai Assistant&apos;s live voice
             tools.
             {lastSyncedAt && (
               <span className="ml-2 font-mono text-[11px] tabular-nums text-[#76736A]">

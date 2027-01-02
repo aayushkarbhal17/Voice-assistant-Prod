@@ -46,7 +46,7 @@ _PHONE_ARG_ALIASES = (
 
 
 class ToolCallingService:
-    """Server-side validated tool execution for Aria's Gemini Live conversations."""
+    """Server-side validated tool execution for Your Ai Assistant's Gemini Live conversations."""
 
     @staticmethod
     def get_gemini_tools() -> list[types.Tool]:
@@ -322,7 +322,7 @@ class ToolCallingService:
                         ),
                         "customer_issue_summary": types.Schema(
                             type=types.Type.STRING,
-                            description="Factual summary of the customer's issue, verification state, and what Aria already checked.",
+                            description="Factual summary of the customer's issue, verification state, and what Your Ai Assistant already checked.",
                         ),
                         "order_number": types.Schema(
                             type=types.Type.STRING,
@@ -760,7 +760,7 @@ class ToolCallingService:
             created = order_service.create_order(
                 db=db,
                 payload=payload,
-                actor="Aria",
+                actor="Your Ai Assistant",
                 actor_role="aria",
                 idempotency_key=idempotency_key,
             )
@@ -1023,9 +1023,9 @@ class ToolCallingService:
                 db=db,
                 order_ref=order.order_id,
                 new_status=new_status,
-                actor="Aria",
+                actor="Your Ai Assistant",
                 actor_role="aria",
-                notes=f"Updated by Aria: {reason}" if reason else None,
+                notes=f"Updated by Your Ai Assistant: {reason}" if reason else None,
             )
         except OrderValidationError as exc:
             return {
@@ -1106,7 +1106,7 @@ class ToolCallingService:
             updated, previous_status = order_service.cancel_order(
                 db=db,
                 order_ref=order.order_id,
-                actor="Aria",
+                actor="Your Ai Assistant",
                 actor_role="aria",
                 reason=reason,
             )
@@ -1195,7 +1195,7 @@ class ToolCallingService:
             updated = order_service.update_customer_information(
                 db=db,
                 order_ref=order.order_id,
-                actor="Aria",
+                actor="Your Ai Assistant",
                 actor_role="aria",
                 shipping_address=args.get("shipping_address"),
                 customer_email=args.get("customer_email"),

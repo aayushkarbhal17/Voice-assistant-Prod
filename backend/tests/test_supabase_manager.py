@@ -463,7 +463,7 @@ def test_manager_order_lifecycle_audit_and_sam_supabase_tools():
         assert detail_after_sam["order"]["order_status"] == "Confirmed"
         assert "88 MG Road" in detail_after_sam["order"]["shipping_address"]
         actors = [log["actor"] for log in detail_after_sam["audit_logs"]]
-        assert "Aria" in actors
+        assert "Your Ai Assistant" in actors
         assert "manager:manager@auraskincare.com" in actors
 
         # 6. Manager transitions order to Shipped with tracking -> Sam can no longer modify or cancel!
@@ -685,7 +685,7 @@ def test_aria_voice_order_creation_cancellation_idempotency_and_db_failure(monke
         assert dash_detail["order"]["order_status"] == "Cancelled"
         assert dash_detail["order"]["cancellation_reason"] == "Ordered wrong shade"
         assert dash_detail["order"]["cancelled_at"] is not None
-        assert any(a["action"] == "order_cancelled" and a["actor"] == "Aria" for a in dash_detail["audit_logs"])
+        assert any(a["action"] == "order_cancelled" and a["actor"] == "Your Ai Assistant" for a in dash_detail["audit_logs"])
         cancelled_stats = client.get("/api/v1/manager/orders/stats", headers=mgr_headers).json()
         assert cancelled_stats["cancelled_orders"] == 1
         assert cancelled_stats["pending_orders"] == 0

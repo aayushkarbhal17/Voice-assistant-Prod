@@ -310,10 +310,10 @@ def test_voice_studio_settings_quality_scoring_and_reset():
 
     reset_settings = client.post("/api/v1/settings/voice/reset")
     assert reset_settings.status_code == 200
-    assert reset_settings.json()["agent_name"] == "Aria"
+    assert reset_settings.json()["agent_name"] == "Your Ai Assistant"
     assert (
         reset_settings.json()["greeting_message"]
-        == "Hi, I'm Aria from Aura Skincare. How can I help you today?"
+        == "Hi, I'm Your Ai Assistant from Aura Skincare. How can I help you today?"
     )
     assert reset_settings.json()["speaking_rate"] == 1.0
     assert reset_settings.json()["voice_name"] == "Aoede"
